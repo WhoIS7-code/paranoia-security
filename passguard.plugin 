@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Параноя / Paranoia Security v3.8.1
+Параноя / Paranoia Security v3.8.2
 Комплексная система безопасности, «Двойное дно», протоколы принуждения и приватные скриншоты.
 
 Разработчик: @paranoya_dev
@@ -20,8 +20,18 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from android.app import ActivityManager
-from android.content import BroadcastReceiver, ClipData, ClipboardManager, ContentValues, Context, Intent, IntentFilter
+from android.app import Activity, ActivityManager
+from android.content import (
+    BroadcastReceiver,
+    ClipData,
+    ClipboardManager,
+    ContentValues,
+    Context,
+    ContextWrapper,
+    DialogInterface,
+    Intent,
+    IntentFilter,
+)
 from android.content.pm import PackageManager
 from android.database import ContentObserver
 from android.graphics import (
@@ -101,7 +111,7 @@ __description__ = (
     "и приватные скриншоты | https://t.me/paranoya_project"
 )
 __author__ = "@paranoya_dev · https://t.me/paranoya_project"
-__version__ = "3.8.1"
+__version__ = "3.8.2"
 __icon__ = "msg_secret"
 __app_version__ = ">=13.1.1"
 __sdk_version__ = ">=1.4.6.3"
@@ -361,7 +371,7 @@ I18N: Dict[str, Dict[str, str]] = {
 
 
 # ==============================================================================
-# 2. ВСПОМОГАТЕЛЬНЫЕ УТИЛИТЫ РЕФЛЕКСИИ, BITMAP И SCREENSHOT PRIVACY
+# 2. ВСПОМОГАТЕЛЬНЫЕ УТИЛИТЫ РЕФЛЕКСИИ, BITMAP И JAVA-ПРОКСИ ДИАЛОГОВ
 # ==============================================================================
 
 _JLC_CACHE: Dict[str, Any] = {}
@@ -372,6 +382,7 @@ _MAIN_HANDLER = None
 _ScreenCaptureCallbackProxy = None
 _PixelCopyListenerProxy = None
 _MediaContentObserverProxy = None
+_DialogClickListenerProxy = None
 _VIEW_SET_MEASURED = None
 
 _RAND_ADJ_RU = (
@@ -382,14 +393,6 @@ _RAND_NOUN_RU = (
     "Лис", "Кот", "Енот", "Ветер", "Ручей", "Клён", "Снег", "Сокол",
     "Чай", "Берег", "Туман", "Свет", "Кедр", "Луч", "Остров", "Маяк",
 )
-_RAND_ADJ_EN = (
-    "Quiet", "Blue", "Lunar", "Warm", "Sleepy", "Forest", "White", "Clear",
-    "Northern", "Amber", "Swift", "Morning", "Winter", "Soft", "Dark", "Light",
-)
-_RAND_NOUN_EN = (
-    "Fox", "Cat", "Raccoon", "Wind", "Brook", "Maple", "Snow", "Falcon",
-    "Tea", "Shore", "Mist", "Light", "Cedar", "Ray", "Island", "Beacon",
-)
 _ALNUM_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
 
 
@@ -398,6 +401,99 @@ def _get_main_handler():
     if _MAIN_HANDLER is None:
         _MAIN_HANDLER = Handler(Looper.getMainLooper())
     return _MAIN_HANDLER
+
+
+def _ensure_dialog_click_proxy():
+    global _DialogClickListenerProxy
+    if _DialogClickListenerProxy is not None:
+        return _DialogClickListenerProxy
+
+    @java_subclass(JObject, DialogInterface.OnClickListener)
+    class _PyDialogClickListener(Base):
+        def __init__(self, fn):
+            self._fn = fn
+
+        @joverride()
+        def onClick(self, dialog, which):
+            if self._fn is not None:
+                try:
+                    self._fn(dialog, int(which))
+                except Exception:
+                    pass
+
+    _DialogClickListenerProxy = _PyDialogClickListener
+    return _DialogClickListenerProxy
+
+
+def _make_dialog_listener(fn):
+    if fn is None:
+        return None
+    ProxyCls = _ensure_dialog_click_proxy()
+    return ProxyCls.new_instance(init_args=[fn]).java
+
+
+def _resolve_activity(view_or_ctx: Any = None) -> Any:
+    """Надёжное извлечение живой Activity из View, Context, get_last_fragment() или ApplicationLoader."""
+    # 1. Из переданного View или Context
+    ctx = None
+    if view_or_ctx is not None:
+        try:
+            if isinstance(view_or_ctx, Activity):
+                return view_or_ctx
+            if isinstance(view_or_ctx, View):
+                ctx = view_or_ctx.getContext()
+            elif isinstance(view_or_ctx, Context):
+                ctx = view_or_ctx
+        except Exception:
+            ctx = None
+
+    while ctx is not None:
+        if isinstance(ctx, Activity):
+            return ctx
+        if isinstance(ctx, ContextWrapper):
+            try:
+                base = ctx.getBaseContext()
+                if base is ctx:
+                    break
+                ctx = base
+            except Exception:
+                break
+        else:
+            break
+
+    # 2. Из текущего фрагмента
+    try:
+        frag = get_last_fragment()
+        if frag is not None:
+            act = frag.getParentActivity()
+            if act is not None:
+                return act
+            ctx2 = frag.getContext()
+            while isinstance(ctx2, ContextWrapper):
+                if isinstance(ctx2, Activity):
+                    return ctx2
+                ctx2 = ctx2.getBaseContext()
+    except Exception:
+        pass
+
+    # 3. Через LaunchActivity / ApplicationLoader
+    try:
+        LaunchAct = find_class("org.telegram.ui.LaunchActivity")
+        if LaunchAct is not None:
+            inst = _safe_get(LaunchAct, "instance")
+            if inst is not None:
+                return inst
+    except Exception:
+        pass
+
+    try:
+        app_ctx = ApplicationLoader.applicationContext
+        if isinstance(app_ctx, Activity):
+            return app_ctx
+    except Exception:
+        pass
+
+    return None
 
 
 def _java_lang_class(class_name: str) -> Any:
@@ -420,7 +516,7 @@ def _java_lang_class(class_name: str) -> Any:
 
 
 def _resolve_field(obj: Any, field_name: str) -> Any:
-    cls = obj.getClass()
+    cls = obj if isinstance(obj, JClass) else obj.getClass()
     key = (str(cls.getName()), field_name)
     cached = _FIELD_CACHE.get(key)
     if cached is not None:
@@ -451,7 +547,8 @@ def _safe_get(obj: Any, field_name: str, default: Any = None) -> Any:
         f = _resolve_field(obj, field_name)
         if f is None:
             return default
-        val = f.get(obj)
+        target = None if isinstance(obj, JClass) else obj
+        val = f.get(target)
         return default if val is None else val
     except Exception:
         return default
@@ -698,8 +795,6 @@ def _create_sp_notification_delegate(plugin: "PassGuardPlugin"):
 # ==============================================================================
 
 class PasscodeCheckHook(MethodHook):
-    """Перехват проверки кода на экране блокировки (Контейнеры, Протоколы принуждения, Динамический PIN)."""
-
     def __init__(self, plugin: "PassGuardPlugin"):
         self.plugin = plugin
 
@@ -728,8 +823,6 @@ class PasscodeCheckHook(MethodHook):
 
 
 class DialogsFilterHook(MethodHook):
-    """Фильтрация скрытых чатов контейнеров и зачищенных целей из списка диалогов и поиска."""
-
     def __init__(self, plugin: "PassGuardPlugin"):
         self.plugin = plugin
 
@@ -746,8 +839,6 @@ class DialogsFilterHook(MethodHook):
 
 
 class SpoofUserGetterHook(MethodHook):
-    """Подмена объекта текущего пользователя при активном контейнере с маской личности."""
-
     def __init__(self, plugin: "PassGuardPlugin"):
         self.plugin = plugin
 
@@ -766,8 +857,6 @@ class SpoofUserGetterHook(MethodHook):
 
 
 class SpoofAvatarReceiverHook(MethodHook):
-    """Подмена аватарки текущего пользователя при активной маске контейнера."""
-
     def __init__(self, plugin: "PassGuardPlugin"):
         self.plugin = plugin
 
@@ -792,8 +881,6 @@ class SpoofAvatarReceiverHook(MethodHook):
 
 
 class StealthNotificationHook(MethodHook):
-    """Подавление пушей из скрытых контейнеров/зачищенных чатов и маскировка текста уведомлений."""
-
     def __init__(self, plugin: "PassGuardPlugin"):
         self.plugin = plugin
 
@@ -814,8 +901,6 @@ class StealthNotificationHook(MethodHook):
 
 
 class KillWordSendHook(MethodHook):
-    """Перехват кодового слова-убийцы (Kill Word) до отправки сообщения на сервер."""
-
     def __init__(self, plugin: "PassGuardPlugin"):
         self.plugin = plugin
 
@@ -1985,8 +2070,6 @@ class PassGuardPlugin(BasePlugin):
         self._active_vault_id: Optional[str] = None
         self._active_vault_allowed_ids: Optional[set] = None
         self._cached_filter_sig = None
-        self._cached_filter_hidden = set()
-        self._cached_filter_allowed = None
         self._cached_my_user_id = 0
 
         self._real_profile_backup: Dict[str, Any] = {}
@@ -1995,16 +2078,14 @@ class PassGuardPlugin(BasePlugin):
         self._in_spoof_hook = False
 
         self._ui_handler = Handler(Looper.getMainLooper())
-        self._idle_lock_runnable = None
         self._vault_ttl_runnable = None
         self._settings_unlocked = False
         self._battery_overlay_view = None
         self._battery_tap_count = 0
         self._battery_tap_ts = 0.0
-        self._emergency_triggered = False
         self._audit_log: List[Dict[str, Any]] = []
 
-        # Screenshot Privacy state (снимки экрана разрешены по дефолту!)
+        # Screenshot Privacy state
         self._sp_masking_active = False
         self._sp_premask_active = False
         self._sp_premask_token = 0
@@ -2034,12 +2115,8 @@ class PassGuardPlugin(BasePlugin):
         self._sp_screen_capture_cb = None
         self._sp_registered_activity = None
         self._sp_content_observer = None
-        self._sp_last_mediastore_uri = None
         self._app_in_foreground = True
-        self._last_resume_mono = time.monotonic()
-        self._last_resume_ms = int(time.time() * 1000)
         self._seen_mediastore_ids = set()
-        self._max_seen_mediastore_id = 0
 
     def _tr(self, key: str, **kwargs) -> str:
         lang_idx = int(self.get_setting("ui_language", 0) or 0)
@@ -2074,7 +2151,6 @@ class PassGuardPlugin(BasePlugin):
         self._wipe_hidden_ids = self._load_wipe_hidden_ids()
         self._rebuild_hidden_ids_cache()
 
-        # По умолчанию обычные скриншоты РАЗРЕШЕНЫ (capture_mode=1, block_screenshots=False)
         if self.get_setting("sp_capture_mode", None) is None:
             self.set_setting("sp_capture_mode", 1, reload_settings=False)
         if self.get_setting("block_screenshots", None) is None:
@@ -2082,8 +2158,6 @@ class PassGuardPlugin(BasePlugin):
 
         self._sp_masking_active = bool(self.get_setting("sp_manual_masking", False))
         self._app_in_foreground = True
-        self._last_resume_mono = time.monotonic()
-        self._last_resume_ms = int(time.time() * 1000)
 
         self._install_core_hooks()
         self._install_sp_hooks()
@@ -2119,8 +2193,6 @@ class PassGuardPlugin(BasePlugin):
     def on_app_event(self, event_type: AppEvent):
         if event_type == AppEvent.RESUME:
             self._app_in_foreground = True
-            self._last_resume_mono = time.monotonic()
-            self._last_resume_ms = int(time.time() * 1000)
             self._update_last_active_timestamp()
             self._apply_window_stealth_flags()
             self._sync_sp_detectors_state()
@@ -2308,19 +2380,18 @@ class PassGuardPlugin(BasePlugin):
 
     @staticmethod
     def _extract_dialog_id(context: Dict[str, Any]) -> int:
-        if not isinstance(context, dict):
-            return 0
-        for key in ("dialog_id", "dialogId", "chat_id", "chatId", "user_id", "userId"):
-            val = context.get(key)
-            if val is not None:
-                try:
-                    num = int(val)
-                    if num != 0:
-                        if key in ("chat_id", "chatId") and num > 0:
-                            return -num
-                        return num
-                except Exception:
-                    pass
+        if isinstance(context, dict):
+            for key in ("dialog_id", "dialogId", "chat_id", "chatId", "user_id", "userId"):
+                val = context.get(key)
+                if val is not None:
+                    try:
+                        num = int(val)
+                        if num != 0:
+                            if key in ("chat_id", "chatId") and num > 0:
+                                return -num
+                            return num
+                    except Exception:
+                        pass
         try:
             frag = get_last_fragment()
             if frag is not None and hasattr(frag, "getDialogId"):
@@ -2329,8 +2400,8 @@ class PassGuardPlugin(BasePlugin):
             pass
         return 0
 
-    def _on_ctx_vault_toggle(self, context: Dict[str, Any]):
-        did = self._extract_dialog_id(context)
+    def _on_ctx_vault_toggle(self, context: Dict[str, Any] = None):
+        did = self._extract_dialog_id(context or {})
         if did == 0:
             BulletinHelper.show_error("Не удалось определить ID чата")
             return
@@ -2339,9 +2410,9 @@ class PassGuardPlugin(BasePlugin):
             BulletinHelper.show_info("Сначала создайте контейнер «Двойного дна» в настройках плагина")
             return
 
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+        act = _resolve_activity()
         if act is None:
+            BulletinHelper.show_error("Не найдено окно приложения")
             return
 
         titles = []
@@ -2373,12 +2444,12 @@ class PassGuardPlugin(BasePlugin):
                     self._refresh_dialogs_ui()
                     BulletinHelper.show_success(f"Чат перенесён в «{v.get('name')}»")
 
-        builder.setItems(titles, _on_pick)
+        builder.setItems(titles, _make_dialog_listener(_on_pick))
         builder.setNegativeButton("Отмена", None)
         builder.show()
 
-    def _on_ctx_wipe_target_toggle(self, context: Dict[str, Any]):
-        did = self._extract_dialog_id(context)
+    def _on_ctx_wipe_target_toggle(self, context: Dict[str, Any] = None):
+        did = self._extract_dialog_id(context or {})
         if did == 0:
             BulletinHelper.show_error("Не удалось определить ID чата")
             return
@@ -2387,8 +2458,7 @@ class PassGuardPlugin(BasePlugin):
             BulletinHelper.show_info("Сначала создайте протокол принуждения в настройках плагина")
             return
 
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+        act = _resolve_activity()
         if act is None:
             return
 
@@ -2425,11 +2495,11 @@ class PassGuardPlugin(BasePlugin):
                     self._save_coercion_protocols(protos)
                     BulletinHelper.show_success(f"Чат добавлен в цели «{p.get('name')}»")
 
-        builder.setItems(labels, _on_pick)
+        builder.setItems(labels, _make_dialog_listener(_on_pick))
         builder.setNegativeButton("Отмена", None)
         builder.show()
 
-    def _on_ctx_sp_toggle(self, context: Dict[str, Any]):
+    def _on_ctx_sp_toggle(self, context: Dict[str, Any] = None):
         new_state = not self._sp_masking_active
         self._sp_masking_active = new_state
         self.set_setting("sp_manual_masking", new_state, reload_settings=False)
@@ -2438,7 +2508,7 @@ class PassGuardPlugin(BasePlugin):
         self._sp_refresh_current_chat()
         BulletinHelper.show_info(self._tr("sp_mode_on" if new_state else "sp_mode_off"))
 
-    def _on_ctx_sp_capture(self, context: Dict[str, Any]):
+    def _on_ctx_sp_capture(self, context: Dict[str, Any] = None):
         self._sp_capture_clean_screenshot(delete_original_uri=None)
 
     # ------------------------------------------------------------------ SETTINGS UI
@@ -2472,7 +2542,7 @@ class PassGuardPlugin(BasePlugin):
                 icon="msg_translate",
                 default=0,
                 items=[self._tr("lang_auto"), "Русский", "Українська", "English", "Español"],
-                on_change=lambda v: self.set_setting("ui_language", int(v), reload_settings=True),
+                on_change=lambda v: self.reload_settings(),
             ),
 
             # 1. Доверенное лицо
@@ -2538,7 +2608,7 @@ class PassGuardPlugin(BasePlugin):
                     text=self._tr("exit_vault"),
                     icon="msg_leave",
                     red=True,
-                    on_click=lambda _: self._exit_secret_vault(silent=False),
+                    on_click=lambda *_: self._exit_secret_vault(silent=False),
                 )
             )
 
@@ -2661,8 +2731,7 @@ class PassGuardPlugin(BasePlugin):
 
     def _on_block_screenshots_changed(self, value: Any):
         enabled = bool(value)
-        self.set_setting("block_screenshots", enabled, reload_settings=True)
-        self._apply_window_stealth_flags()
+        run_on_ui_thread(self._apply_window_stealth_flags, 40)
         if enabled:
             BulletinHelper.show_info("Жёсткий запрет скриншотов (FLAG_SECURE) включён")
         else:
@@ -2688,7 +2757,7 @@ class PassGuardPlugin(BasePlugin):
                 subtext="«Режим скриншота» и «Чистый скриншот»",
                 icon="msg_list",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_show_chat_menu", bool(v), reload_settings=True), self._sync_menu_items()),
+                on_change=lambda v: run_on_ui_thread(self._sync_menu_items, 30),
             ),
         ]
         if mode == 0:
@@ -2714,7 +2783,7 @@ class PassGuardPlugin(BasePlugin):
                 text="Имена отправителей",
                 icon="msg_contacts",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_nicknames", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Selector(
                 key="sp_nickname_mode",
@@ -2722,28 +2791,28 @@ class PassGuardPlugin(BasePlugin):
                 icon="msg_customize",
                 default=0,
                 items=["Один текст («Пользователь»)", "Участник 1, 2…", "Пусто", "Случайные фразы", "Случайные символы"],
-                on_change=lambda v: (self._sp_clear_aliases(), self.set_setting("sp_nickname_mode", int(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: (self._sp_clear_aliases(), self._sp_refresh_if_active()),
             ),
             Switch(
                 key="sp_hide_reply_names",
                 text="Имена в ответах и пересылках",
                 icon="msg_forward",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_reply_names", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_mentions",
                 text="@упоминания в тексте",
                 icon="msg_mention",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_mentions", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_avatars",
                 text="Аватарки в ленте и шапке",
                 icon="msg_openprofile",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_avatars", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Selector(
                 key="sp_avatar_mode",
@@ -2751,7 +2820,7 @@ class PassGuardPlugin(BasePlugin):
                 icon="msg_photo_settings",
                 default=0,
                 items=["Доминирующий цвет фото", "Стандартная с буквой", "Случайный цвет"],
-                on_change=lambda v: (self.set_setting("sp_avatar_mode", int(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Selector(
                 key="sp_hide_time_mode",
@@ -2759,70 +2828,70 @@ class PassGuardPlugin(BasePlugin):
                 icon="msg_recent",
                 default=0,
                 items=["Оставить только галочки", "Скрыть полностью", "Заменить на 00:00", "Не скрывать"],
-                on_change=lambda v: (self.set_setting("sp_hide_time_mode", int(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_tags",
                 text="Тэги и ранги админов",
                 icon="msg_admins",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_tags", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_pinned",
                 text="Закреплённое сообщение",
                 icon="msg_pin",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_pinned", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_personal_info",
                 text="Личные данные (номер, страна, дата рег.)",
                 icon="msg_secret",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_personal_info", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_header_name",
                 text="Скрывать название в шапке чата",
                 icon="msg_groups",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_header_name", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_header_subtitle",
                 text="Скрывать статус в шапке",
                 icon="msg_recent",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_header_subtitle", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_header_avatar",
                 text="Скрывать аватарку в шапке",
                 icon="msg_openprofile",
                 default=True,
-                on_change=lambda v: (self.set_setting("sp_hide_header_avatar", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_service_messages",
                 text="Убирать системные сообщения",
                 icon="msg_info",
                 default=False,
-                on_change=lambda v: (self.set_setting("sp_hide_service_messages", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
             Switch(
                 key="sp_hide_date_headers",
                 text="Скрывать разделители дат",
                 icon="msg_calendar2",
                 default=False,
-                on_change=lambda v: (self.set_setting("sp_hide_date_headers", bool(v), reload_settings=True), self._sp_refresh_if_active()),
+                on_change=lambda v: self._sp_refresh_if_active(),
             ),
         ])
         return items
 
     def _on_sp_mode_changed(self, val: Any):
-        self.set_setting("sp_capture_mode", int(val), reload_settings=True)
-        self._sync_sp_detectors_state()
+        run_on_ui_thread(self._sync_sp_detectors_state, 30)
+        run_on_ui_thread(self.reload_settings, 60)
 
     def _create_protocols_subpage(self) -> List[Any]:
         protos = self._load_coercion_protocols()
@@ -2854,7 +2923,7 @@ class PassGuardPlugin(BasePlugin):
                     text=p.get("name", "Протокол"),
                     subtext=sub,
                     icon="msg_secret",
-                    on_click=lambda _, proto=p: self._on_manage_protocol_dialog(proto),
+                    on_click=lambda view=None, proto=p: self._on_manage_protocol_dialog(proto, view),
                 )
             )
         if self._wipe_hidden_ids:
@@ -2891,7 +2960,7 @@ class PassGuardPlugin(BasePlugin):
                     text=v.get("name", "Контейнер"),
                     subtext=f"Пароль: {v.get('password')} · Чатов: {len(ids)}{spoof_txt}",
                     icon="msg_archive",
-                    on_click=lambda _, vault=v: self._on_manage_vault_dialog(vault),
+                    on_click=lambda view=None, vault=v: self._on_manage_vault_dialog(vault, view),
                 )
             )
         return items
@@ -2912,7 +2981,7 @@ class PassGuardPlugin(BasePlugin):
                 text="Открыть визуальный график безопасности (Canvas)",
                 subtext="Радиальный индикатор защиты и диаграмма событий",
                 icon="msg_stats",
-                on_click=lambda _: self._show_canvas_chart_dialog(score, cats),
+                on_click=lambda view=None: self._show_canvas_chart_dialog(score, cats, view),
             ),
             Divider(
                 text=(
@@ -2949,26 +3018,26 @@ class PassGuardPlugin(BasePlugin):
             Text(
                 text="Экспортировать конфигурацию (JSON в буфер)",
                 icon="msg_copy",
-                on_click=lambda _: self._export_config(encrypted=False),
+                on_click=lambda view=None: self._export_config(encrypted=False, anchor_view=view),
             ),
             Text(
                 text="Экспортировать зашифрованный бэкап (PARANOIA_ENC)",
                 icon="msg_secret",
-                on_click=lambda _: self._export_config(encrypted=True),
+                on_click=lambda view=None: self._export_config(encrypted=True, anchor_view=view),
             ),
             Text(
                 text="Импортировать конфигурацию из буфера",
                 icon="msg_download",
-                on_click=lambda _: self._import_config_from_clipboard(),
+                on_click=lambda view=None: self._import_config_from_clipboard(anchor_view=view),
             ),
         ]
 
     # ------------------------------------------------------------------ DIALOGS: VAULTS & PROTOCOLS
 
-    def _prompt_unlock_settings(self, _view: Any):
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+    def _prompt_unlock_settings(self, view: Any = None):
+        act = _resolve_activity(view)
         if act is None:
+            BulletinHelper.show_error("Не удалось открыть окно ввода")
             return
         et = EditText(act)
         et.setHint("Введите мастер-пароль")
@@ -2987,14 +3056,14 @@ class PassGuardPlugin(BasePlugin):
                 self._append_audit_log("Неверный мастер-пароль", "Попытка открытия настроек плагина", "attack")
                 BulletinHelper.show_error("Неверный мастер-пароль")
 
-        builder.setPositiveButton("Войти", _ok)
+        builder.setPositiveButton("Войти", _make_dialog_listener(_ok))
         builder.setNegativeButton("Отмена", None)
         builder.show()
 
-    def _on_create_vault_click(self, _view: Any):
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+    def _on_create_vault_click(self, view: Any = None):
+        act = _resolve_activity(view)
         if act is None:
+            BulletinHelper.show_error("Не удалось открыть диалог создания контейнера")
             return
 
         layout = LinearLayout(act)
@@ -3053,13 +3122,12 @@ class PassGuardPlugin(BasePlugin):
             self.reload_settings()
             BulletinHelper.show_success(f"Контейнер «{name}» создан")
 
-        builder.setPositiveButton("Создать", _save)
+        builder.setPositiveButton("Создать", _make_dialog_listener(_save))
         builder.setNegativeButton("Отмена", None)
         builder.show()
 
-    def _on_manage_vault_dialog(self, vault: Dict[str, Any]):
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+    def _on_manage_vault_dialog(self, vault: Dict[str, Any], view: Any = None):
+        act = _resolve_activity(view)
         if act is None:
             return
         options = [
@@ -3098,7 +3166,7 @@ class PassGuardPlugin(BasePlugin):
                             self.reload_settings()
                             BulletinHelper.show_success(f"ID {did} добавлен")
 
-                b2.setPositiveButton("Добавить", _add_id)
+                b2.setPositiveButton("Добавить", _make_dialog_listener(_add_id))
                 b2.setNegativeButton("Отмена", None)
                 b2.show()
             elif idx == 1:
@@ -3121,14 +3189,14 @@ class PassGuardPlugin(BasePlugin):
                 self.reload_settings()
                 BulletinHelper.show_info("Контейнер удалён")
 
-        builder.setItems(options, _pick)
+        builder.setItems(options, _make_dialog_listener(_pick))
         builder.setNegativeButton("Закрыть", None)
         builder.show()
 
-    def _on_create_protocol_click(self, _view: Any):
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+    def _on_create_protocol_click(self, view: Any = None):
+        act = _resolve_activity(view)
         if act is None:
+            BulletinHelper.show_error("Не удалось открыть диалог создания протокола")
             return
 
         layout = LinearLayout(act)
@@ -3192,13 +3260,12 @@ class PassGuardPlugin(BasePlugin):
             self.reload_settings()
             BulletinHelper.show_success(f"Протокол «{name}» создан")
 
-        builder.setPositiveButton("Создать", _save)
+        builder.setPositiveButton("Создать", _make_dialog_listener(_save))
         builder.setNegativeButton("Отмена", None)
         builder.show()
 
-    def _on_manage_protocol_dialog(self, proto: Dict[str, Any]):
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+    def _on_manage_protocol_dialog(self, proto: Dict[str, Any], view: Any = None):
+        act = _resolve_activity(view)
         if act is None:
             return
         wc = proto.get("wipe_config") or {}
@@ -3250,7 +3317,7 @@ class PassGuardPlugin(BasePlugin):
                         self.reload_settings()
                         BulletinHelper.show_success(f"ID {did} сохранён")
 
-                b2.setPositiveButton("Сохранить", _add)
+                b2.setPositiveButton("Сохранить", _make_dialog_listener(_add))
                 b2.setNegativeButton("Отмена", None)
                 b2.show()
             elif idx == 3:
@@ -3262,11 +3329,11 @@ class PassGuardPlugin(BasePlugin):
                 self.reload_settings()
                 BulletinHelper.show_info("Протокол удалён")
 
-        builder.setItems(options, _pick)
+        builder.setItems(options, _make_dialog_listener(_pick))
         builder.setNegativeButton("Закрыть", None)
         builder.show()
 
-    def _on_reset_wipe_hidden_click(self, _view: Any):
+    def _on_reset_wipe_hidden_click(self, view: Any = None):
         self._wipe_hidden_ids.clear()
         self._save_wipe_hidden_ids(self._wipe_hidden_ids)
         self._invalidate_filter_cache()
@@ -3274,10 +3341,10 @@ class PassGuardPlugin(BasePlugin):
         self.reload_settings()
         BulletinHelper.show_success("Локально зачищенные чаты восстановлены в списке")
 
-    def _show_canvas_chart_dialog(self, score: int, cats: Dict[str, int]):
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+    def _show_canvas_chart_dialog(self, score: int, cats: Dict[str, int], view: Any = None):
+        act = _resolve_activity(view)
         if act is None:
+            BulletinHelper.show_error("Не удалось открыть график")
             return
         chart = _create_security_chart_view(act, score, cats, len(self._load_secret_vaults()))
         builder = AlertDialog.Builder(act)
@@ -3286,7 +3353,7 @@ class PassGuardPlugin(BasePlugin):
         builder.setPositiveButton("Закрыть", None)
         builder.show()
 
-    def _on_clear_audit_click(self, _view: Any):
+    def _on_clear_audit_click(self, view: Any = None):
         self._audit_log.clear()
         self._save_audit_log(self._audit_log)
         self.reload_settings()
@@ -3308,21 +3375,18 @@ class PassGuardPlugin(BasePlugin):
         return None
 
     def _handle_lockscreen_code(self, entered: str) -> Tuple[bool, bool]:
-        # 1. Динамический пароль по времени (ЧЧММ)
         if bool(self.get_setting("dynamic_time_pin", False)):
             hhmm = time.strftime("%H%M")
             if entered == hhmm:
                 self._failed_attempts = 0
                 return (True, True)
 
-        # 2. Кризисные протоколы принуждения
         for proto in self._load_coercion_protocols():
             if entered == str(proto.get("code") or "").strip():
                 self._failed_attempts = 0
                 self._execute_coercion_protocol(proto)
                 return (True, True)
 
-        # 3. Контейнеры «Двойного дна»
         for vault in self._load_secret_vaults():
             if entered == str(vault.get("password") or "").strip():
                 self._failed_attempts = 0
@@ -3364,6 +3428,7 @@ class PassGuardPlugin(BasePlugin):
         self._refresh_dialogs_ui()
         self._schedule_vault_ttl()
         self._append_audit_log("Открыт контейнер", f"«{vault.get('name')}»", "vault")
+        BulletinHelper.show_success(f"Открыт контейнер «{vault.get('name')}»")
 
     def _exit_secret_vault(self, silent: bool = False):
         if self._vault_ttl_runnable is not None:
@@ -3413,21 +3478,16 @@ class PassGuardPlugin(BasePlugin):
             capture_photo=bool(self.get_setting("intruder_selfie_trap", False)),
         )
 
-        # Зачистка целей из чёрного/белого списка
         self._execute_wipe_targets(proto)
 
         if action == 0:
-            # Чистый профиль-приманка (скрываем все контейнеры)
             self._exit_secret_vault(silent=True)
         elif action == 1:
-            # Имитация 0% батареи
             self._exit_secret_vault(silent=True)
             run_on_ui_thread(self._show_fake_battery_overlay, 120)
         elif action == 2:
-            # Выход из аккаунта
             run_on_queue(self._perform_account_logout)
         elif action == 3:
-            # Самоликвидация аккаунта
             run_on_queue(self._perform_account_self_destruct)
 
     def _execute_wipe_targets(self, proto: Dict[str, Any]):
@@ -3591,13 +3651,11 @@ class PassGuardPlugin(BasePlugin):
     def _apply_window_stealth_flags(self):
         def _apply():
             try:
-                frag = get_last_fragment()
-                act = frag.getParentActivity() if frag is not None else None
+                act = _resolve_activity()
                 if act is None:
                     return
                 win = act.getWindow()
                 if win is not None:
-                    # Разрешаем скриншоты по дефолту; ставим FLAG_SECURE только если включён жёсткий запрет или маскировка в недавних
                     strict_block = bool(self.get_setting("block_screenshots", False))
                     recents_mask = bool(self.get_setting("recents_stealth_mask", False))
                     if strict_block or recents_mask:
@@ -3618,8 +3676,7 @@ class PassGuardPlugin(BasePlugin):
         if self._battery_overlay_view is not None:
             return
         try:
-            frag = get_last_fragment()
-            act = frag.getParentActivity() if frag is not None else None
+            act = _resolve_activity()
             if act is None:
                 return
             decor = act.getWindow().getDecorView()
@@ -3727,7 +3784,7 @@ class PassGuardPlugin(BasePlugin):
 
     # ------------------------------------------------------------------ SOS DOSSIER & LOGOUT
 
-    def _on_test_sos_click(self, _view: Any):
+    def _on_test_sos_click(self, view: Any = None):
         self._send_sos_dossier("Тестовая проверка канала SOS", extra_note="Проверка связи @paranoya_dev")
         BulletinHelper.show_success(self._tr("test_sos_sent"))
 
@@ -3787,7 +3844,6 @@ class PassGuardPlugin(BasePlugin):
         trusted_user = str(self.get_setting("trusted_username", "") or "").strip().lstrip("@")
 
         def _bg():
-            # 1. Отправка через Bot API (если настроено)
             if bot_token and bot_chat:
                 try:
                     import urllib.parse
@@ -3799,7 +3855,6 @@ class PassGuardPlugin(BasePlugin):
                 except Exception:
                     pass
 
-            # 2. Отправка через клиентский аккаунт доверенному лицу
             if trusted_user:
                 try:
                     acc = UserConfig.selectedAccount
@@ -4402,8 +4457,7 @@ class PassGuardPlugin(BasePlugin):
 
         if Build.VERSION.SDK_INT >= 34 and self._sp_screen_capture_cb is None:
             try:
-                frag = get_last_fragment()
-                act = frag.getParentActivity() if frag is not None else None
+                act = _resolve_activity()
                 if act is not None and act.checkSelfPermission("android.permission.DETECT_SCREEN_CAPTURE") == PackageManager.PERMISSION_GRANTED:
                     CbProxy = _ensure_screen_capture_proxy()
                     if CbProxy is not None:
@@ -4516,7 +4570,7 @@ class PassGuardPlugin(BasePlugin):
         chat_activity = self._sp_get_current_chat_activity()
         if chat_activity is None:
             return
-        act = chat_activity.getParentActivity()
+        act = _resolve_activity()
         if act is None:
             return
         win = act.getWindow()
@@ -4722,7 +4776,7 @@ class PassGuardPlugin(BasePlugin):
             out[i] = b ^ key[i % 32]
         return bytes(out)
 
-    def _export_config(self, encrypted: bool = False):
+    def _export_config(self, encrypted: bool = False, anchor_view: Any = None):
         payload = {
             "version": __version__,
             "trusted_username": self.get_setting("trusted_username", ""),
@@ -4748,9 +4802,9 @@ class PassGuardPlugin(BasePlugin):
             BulletinHelper.show_success("JSON-конфигурация скопирована в буфер обмена")
             return
 
-        frag = get_last_fragment()
-        act = frag.getParentActivity() if frag is not None else None
+        act = _resolve_activity(anchor_view)
         if act is None:
+            BulletinHelper.show_error("Не удалось открыть окно экспорта")
             return
         et = EditText(act)
         et.setHint("Задайте пароль шифрования бэкапа")
@@ -4767,11 +4821,11 @@ class PassGuardPlugin(BasePlugin):
             self._copy_to_clipboard("PARANOIA_ENC:" + enc)
             BulletinHelper.show_success("Зашифрованный бэкап скопирован в буфер")
 
-        builder.setPositiveButton("Экспортировать", _ok)
+        builder.setPositiveButton("Экспортировать", _make_dialog_listener(_ok))
         builder.setNegativeButton("Отмена", None)
         builder.show()
 
-    def _import_config_from_clipboard(self):
+    def _import_config_from_clipboard(self, anchor_view: Any = None):
         text = self._read_from_clipboard().strip()
         if not text:
             BulletinHelper.show_error("Буфер обмена пуст")
@@ -4779,9 +4833,9 @@ class PassGuardPlugin(BasePlugin):
 
         if text.startswith("PARANOIA_ENC:"):
             b64_part = text[len("PARANOIA_ENC:"):]
-            frag = get_last_fragment()
-            act = frag.getParentActivity() if frag is not None else None
+            act = _resolve_activity(anchor_view)
             if act is None:
+                BulletinHelper.show_error("Не удалось открыть окно импорта")
                 return
             et = EditText(act)
             et.setHint("Пароль расшифровки бэкапа")
@@ -4797,7 +4851,7 @@ class PassGuardPlugin(BasePlugin):
                 except Exception:
                     BulletinHelper.show_error("Ошибка расшифровки (неверный пароль или формат)")
 
-            builder.setPositiveButton("Импортировать", _dec)
+            builder.setPositiveButton("Импортировать", _make_dialog_listener(_dec))
             builder.setNegativeButton("Отмена", None)
             builder.show()
         else:
