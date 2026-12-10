@@ -1,0 +1,4104 @@
+# -*- coding: utf-8 -*-
+"""
+Параноя / Paranoia Security v3.9.0
+Комплексная система безопасности, «Двойное дно», протоколы принуждения,
+приватные скриншоты и встроенные мини-игры.
+
+Разработчик: @paranoya_dev
+Канал проекта: https://t.me/paranoya_project
+Репозиторий: https://github.com/WhoIS7-code/paranoia-security
+"""
+
+import ast
+import base64
+import hashlib
+import json
+import math
+import os
+import random
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+from android.app import Activity, ActivityManager
+from android.content import (
+    ClipData,
+    ClipboardManager,
+    ContentValues,
+    Context,
+    ContextWrapper,
+    DialogInterface,
+    Intent,
+    IntentFilter,
+)
+from android.content.pm import PackageManager
+from android.database import ContentObserver
+from android.graphics import (
+    Bitmap,
+    Canvas,
+    Color,
+    Paint,
+    Rect,
+    RectF,
+)
+from android.net import ConnectivityManager, NetworkCapabilities
+from android.os import BatteryManager, Build, Environment, Handler, Looper
+from android.provider import MediaStore
+from android.text import InputType, Layout, SpannableStringBuilder, StaticLayout, TextUtils
+from android.util import TypedValue
+from android.view import Gravity, MotionEvent, PixelCopy, View, ViewGroup, WindowManager
+from android.widget import Button, EditText, FrameLayout, LinearLayout, TextView
+from java import jarray, jboolean, jfloat, jint, jlong
+from java.lang import Boolean as JBoolean
+from java.lang import CharSequence as JCharSequence
+from java.lang import Class as JClass
+from java.lang import Integer as JInteger
+from java.lang import Long as JLong
+from java.lang import Object as JObject
+from java.lang import Runnable as JRunnable
+from java.lang import String as JString
+from java.lang import System as JSystem
+from java.lang.ref import WeakReference as JWeakRef
+from org.telegram.messenger import (
+    AndroidUtilities,
+    ApplicationLoader,
+    LocaleController,
+    MessagesController,
+    NotificationCenter,
+    SendMessagesHelper,
+    UserConfig,
+)
+from org.telegram.tgnet import ConnectionsManager, TLRPC
+from org.telegram.ui.ActionBar import AlertDialog, Theme
+from org.telegram.ui.Components import AvatarDrawable
+
+from android_utils import run_on_ui_thread
+from base_plugin import (
+    AppEvent,
+    BasePlugin,
+    MethodHook,
+    MenuItemData,
+    MenuItemType,
+)
+from client_utils import get_last_fragment, get_notification_center, run_on_queue
+from extera_utils.classes import Base, java_subclass, joverload, joverride
+from hook_utils import find_class
+from ui.bulletin import BulletinHelper
+from ui.settings import Divider, Header, Input, Selector, Switch, Text
+
+try:
+    from ui.alert import AlertDialogBuilder as ExteraAlertDialogBuilder
+except Exception:
+    ExteraAlertDialogBuilder = None
+
+__id__ = "paranoia_security"
+__name__ = "Параноя / Paranoia"
+__description__ = (
+    "Безопасность, «Двойное дно», протоколы принуждения, приватные скриншоты "
+    "и встроенные игры | https://t.me/paranoya_project"
+)
+__author__ = "@paranoya_dev · https://t.me/paranoya_project"
+__version__ = "3.9.0"
+__icon__ = "msg_secret"
+__app_version__ = ">=13.1.1"
+__sdk_version__ = ">=1.4.6.3"
+__category__ = ["privacy", "security", "appearance"]
+
+GITHUB_REPO_URL = "https://github.com/WhoIS7-code/paranoia-security"
+GITHUB_RAW_PLUGIN_URL = "https://raw.githubusercontent.com/WhoIS7-code/paranoia-security/main/passguard.plugin"
+
+
+# ==============================================================================
+# 1. ЛОКАЛИЗАЦИЯ (RU / UK / EN / ES)
+# ==============================================================================
+
+I18N: Dict[str, Dict[str, str]] = {
+    "ru": {
+        "lang_name": "Русский",
+        "sec_lang": "Язык интерфейса",
+        "lang_auto": "Системный (Авто)",
+        "status_ready": "Система защиты активна · Готова к работе",
+        "status_vault_open": "Активно «Двойное дно»: {name}",
+        "status_locked_settings": "Доступ к настройкам защищён мастер-паролем",
+        "header_trusted": "1. Канал доверенного лица (SOS)",
+        "trusted_user": "Доверенный @username или ID",
+        "trusted_user_sub": "Получит тихое SOS-досье при срабатывании тревоги",
+        "bot_token": "Токен резервного SOS-бота (опц.)",
+        "bot_chat_id": "Chat ID для резервного бота",
+        "test_sos": "Отправить тестовое SOS-досье",
+        "test_sos_sent": "Тестовое SOS-досье поставлено в очередь отправки",
+        "header_coercion": "2. Кризисные протоколы принуждения",
+        "coercion_sub": "Настройка кодов для экрана блокировки при досмотре/угрозе",
+        "add_protocol": "Создать протокол принуждения",
+        "manage_protocols": "Управление протоколами ({count})",
+        "no_protocols": "Протоколы принуждения ещё не созданы",
+        "header_vaults": "3. «Двойное дно» и приватные скриншоты",
+        "add_vault": "Создать скрытый контейнер",
+        "manage_vaults": "Контейнеры «Двойного дна» ({count})",
+        "exit_vault": "Выйти из текущего контейнера",
+        "vault_ttl": "Автовыход из контейнера (TTL)",
+        "sp_menu_entry": "Приватные скриншоты (Маскировка чата)",
+        "sp_menu_sub": "Скрытие ников, аватарок, времени и личных данных на снимках",
+        "header_stealth": "4. Маскировка экрана и защита",
+        "block_screenshots": "Жёсткий запрет скриншотов (FLAG_SECURE)",
+        "block_screenshots_sub": "Выключено по умолчанию — обычные скриншоты работают свободно",
+        "recents_mask": "Маскировка в «Недавних»",
+        "recents_mask_sub": "Подменяет окно в диспетчере задач на «Службы Google Play»",
+        "stealth_notifs": "Стелс-уведомления в шторке",
+        "stealth_notifs_sub": "Скрывает текст входящих сообщений и пуши из контейнеров",
+        "intruder_trap": "Фотоловушка при подборе пароля",
+        "intruder_trap_sub": "Тревога после 3 ошибок ввода пароля",
+        "usb_guard": "Детектор подключения по USB",
+        "usb_guard_sub": "Тревога при подключении заблокированного телефона к ПК",
+        "usb_auto_wipe": "Автосброс при USB-атаке",
+        "kill_word_header": "5. Экстренные триггеры, игры и утилиты",
+        "kill_word": "Кодовое слово-убийца (Kill Word)",
+        "kill_word_sub": "Перехватывается до отправки на сервер и запускает тревогу",
+        "kill_word_saved_only": "Kill Word только в «Избранном»",
+        "dms_hours": "Dead Man's Switch (часов без входа)",
+        "dynamic_pin": "Динамический пароль по времени (ЧЧММ)",
+        "settings_pin": "Мастер-пароль на настройки плагина",
+        "games_entry": "🎮 Игровой центр (Змейка и Сапёр)",
+        "games_sub": "Встроенные мини-игры прямо в Telegram + режим стелс-маскировки",
+        "presets_entry": "⚡ Быстрые пресеты безопасности",
+        "passgen_entry": "🔐 Генератор криптостойких паролей",
+        "update_entry": "🔄 Проверить обновления (GitHub)",
+        "analytics_entry": "📊 Аналитика, графики и журнал ({count})",
+        "backup_entry": "💾 Шифрованный бэкап и импорт",
+        "ctx_vault_add": "В двойное дно",
+        "ctx_wipe_target": "Цель зачистки ЧП",
+        "ctx_sp_toggle": "Режим скриншота",
+        "ctx_sp_capture": "Чистый скриншот",
+        "fake_battery_title": "0%",
+        "fake_battery_sub": "Низкий заряд батареи. Выключение...",
+        "stealth_notif_text": "Службы Google Play · Синхронизация",
+        "sp_mode_on": "Режим маскировки скриншота включён",
+        "sp_mode_off": "Режим маскировки скриншота выключен",
+        "sp_saved": "Чистый скриншот сохранён в галерею",
+        "sp_failed": "Не удалось снять чистый скриншот",
+    },
+    "uk": {
+        "lang_name": "Українська",
+        "sec_lang": "Мова інтерфейсу",
+        "lang_auto": "Системна (Авто)",
+        "status_ready": "Система захисту активна · Готова до роботи",
+        "status_vault_open": "Активне «Подвійне дно»: {name}",
+        "status_locked_settings": "Доступ до налаштувань захищено майстер-паролем",
+        "header_trusted": "1. Канал довіреної особи (SOS)",
+        "trusted_user": "Довірений @username або ID",
+        "trusted_user_sub": "Отримає тихе SOS-досьє при спрацюванні тривоги",
+        "bot_token": "Токен резервного SOS-бота (опц.)",
+        "bot_chat_id": "Chat ID для резервного бота",
+        "test_sos": "Надіслати тестове SOS-досьє",
+        "test_sos_sent": "Тестове SOS-досьє поставлено в чергу",
+        "header_coercion": "2. Кризові протоколи примусу",
+        "coercion_sub": "Коди для екрана блокування при огляді/загрозі",
+        "add_protocol": "Створити протокол примусу",
+        "manage_protocols": "Керування протоколами ({count})",
+        "no_protocols": "Протоколи примусу ще не створені",
+        "header_vaults": "3. «Подвійне дно» та приватні скріншоти",
+        "add_vault": "Створити прихований контейнер",
+        "manage_vaults": "Контейнери «Подвійного дна» ({count})",
+        "exit_vault": "Вийти з поточного контейнера",
+        "vault_ttl": "Автовихід із контейнера (TTL)",
+        "sp_menu_entry": "Приватні скріншоти (Маскування чату)",
+        "sp_menu_sub": "Приховування ніків, аватарок, часу та особистих даних",
+        "header_stealth": "4. Маскування екрана та захист",
+        "block_screenshots": "Жорстка заборона скріншотів (FLAG_SECURE)",
+        "block_screenshots_sub": "Вимкнено за замовчуванням — звичайні скріншоти працюють вільно",
+        "recents_mask": "Маскування в «Нещодавніх»",
+        "recents_mask_sub": "Підміняє вікно на «Сервіси Google Play»",
+        "stealth_notifs": "Стелс-сповіщення у шторці",
+        "stealth_notifs_sub": "Приховує текст повідомлень та пуші з контейнерів",
+        "intruder_trap": "Фотопастка при підборі пароля",
+        "intruder_trap_sub": "Тривога після 3 помилок введення пароля",
+        "usb_guard": "Детектор підключення по USB",
+        "usb_guard_sub": "Тривога при підключенні заблокованого телефону до ПК",
+        "usb_auto_wipe": "Автоскидання при USB-атаці",
+        "kill_word_header": "5. Екстрені тригери, ігри та утиліти",
+        "kill_word": "Кодове слово-вбивця (Kill Word)",
+        "kill_word_sub": "Перехоплюється до відправки на сервер і запускає тривогу",
+        "kill_word_saved_only": "Kill Word лише в «Збереженому»",
+        "dms_hours": "Dead Man's Switch (годин без входу)",
+        "dynamic_pin": "Динамічний пароль за часом (ГГХХ)",
+        "settings_pin": "Майстер-пароль на налаштування плагіна",
+        "games_entry": "🎮 Ігровий центр (Змійка та Сапер)",
+        "games_sub": "Вбудовані міні-ігри прямо в Telegram + стелс-режим",
+        "presets_entry": "⚡ Швидкі пресети безпеки",
+        "passgen_entry": "🔐 Генератор криптостійких паролів",
+        "update_entry": "🔄 Перевірити оновлення (GitHub)",
+        "analytics_entry": "📊 Аналітика, графіки та журнал ({count})",
+        "backup_entry": "💾 Шифрований бекап та імпорт",
+        "ctx_vault_add": "У подвійне дно",
+        "ctx_wipe_target": "Ціль зачистки НС",
+        "ctx_sp_toggle": "Режим скріншота",
+        "ctx_sp_capture": "Чистий скріншот",
+        "fake_battery_title": "0%",
+        "fake_battery_sub": "Низький заряд батареї. Вимкнення...",
+        "stealth_notif_text": "Сервіси Google Play · Синхронізація",
+        "sp_mode_on": "Режим маскування скріншота увімкнено",
+        "sp_mode_off": "Режим маскування скріншота вимкнено",
+        "sp_saved": "Чистий скріншот збережено в галерею",
+        "sp_failed": "Не вдалося зробити чистий скріншот",
+    },
+    "en": {
+        "lang_name": "English",
+        "sec_lang": "Interface language",
+        "lang_auto": "System (Auto)",
+        "status_ready": "Defense system active · Ready",
+        "status_vault_open": "Active Decoy Vault: {name}",
+        "status_locked_settings": "Plugin settings protected by Master PIN",
+        "header_trusted": "1. Trusted Contact Channel (SOS)",
+        "trusted_user": "Trusted @username or ID",
+        "trusted_user_sub": "Receives silent SOS dossier when triggered",
+        "bot_token": "Fallback SOS Bot Token (opt.)",
+        "bot_chat_id": "Fallback Bot Chat ID",
+        "test_sos": "Send Test SOS Dossier",
+        "test_sos_sent": "Test SOS dossier queued",
+        "header_coercion": "2. Coercion & Duress Protocols",
+        "coercion_sub": "Lockscreen codes for inspection or threat scenarios",
+        "add_protocol": "Create Coercion Protocol",
+        "manage_protocols": "Manage Protocols ({count})",
+        "no_protocols": "No coercion protocols created yet",
+        "header_vaults": "3. Decoy Vaults & Screenshot Privacy",
+        "add_vault": "Create Hidden Vault",
+        "manage_vaults": "Decoy Vaults ({count})",
+        "exit_vault": "Exit Current Vault",
+        "vault_ttl": "Vault Auto-Exit (TTL)",
+        "sp_menu_entry": "Screenshot Privacy (Chat Masking)",
+        "sp_menu_sub": "Hide nicknames, avatars, timestamps & personal info on shots",
+        "header_stealth": "4. Screen Stealth & Hardening",
+        "block_screenshots": "Strict Screenshot Block (FLAG_SECURE)",
+        "block_screenshots_sub": "Disabled by default — normal system screenshots work freely",
+        "recents_mask": "Mask App in Recents",
+        "recents_mask_sub": "Disguises task window as 'Google Play Services'",
+        "stealth_notifs": "Stealth Notifications",
+        "stealth_notifs_sub": "Hides incoming message text & vault notifications",
+        "intruder_trap": "Intruder Alert Trap",
+        "intruder_trap_sub": "Alert after 3 wrong PIN attempts",
+        "usb_guard": "USB Connection Guard",
+        "usb_guard_sub": "Alert when locked device is plugged into a PC via USB",
+        "usb_auto_wipe": "Auto-Wipe on USB Attack",
+        "kill_word_header": "5. Emergency Triggers, Games & Tools",
+        "kill_word": "Kill Word Trigger",
+        "kill_word_sub": "Intercepted before sending to server to trigger alert",
+        "kill_word_saved_only": "Kill Word in Saved Messages only",
+        "dms_hours": "Dead Man's Switch (hours inactive)",
+        "dynamic_pin": "Dynamic Time PIN (HHMM)",
+        "settings_pin": "Master PIN for Plugin Settings",
+        "games_entry": "🎮 Game Arcade (Snake & Minesweeper)",
+        "games_sub": "Built-in mini-games inside Telegram + stealth decoy mode",
+        "presets_entry": "⚡ Quick Security Presets",
+        "passgen_entry": "🔐 Strong Password Generator",
+        "update_entry": "🔄 Check for Updates (GitHub)",
+        "analytics_entry": "📊 Analytics, Charts & Audit Log ({count})",
+        "backup_entry": "💾 Encrypted Backup & Import",
+        "ctx_vault_add": "Move to Decoy Vault",
+        "ctx_wipe_target": "Emergency Wipe Target",
+        "ctx_sp_toggle": "Screenshot Mode",
+        "ctx_sp_capture": "Clean Screenshot",
+        "fake_battery_title": "0%",
+        "fake_battery_sub": "Critically low battery. Shutting down...",
+        "stealth_notif_text": "Google Play Services · Syncing",
+        "sp_mode_on": "Screenshot masking mode enabled",
+        "sp_mode_off": "Screenshot masking mode disabled",
+        "sp_saved": "Clean screenshot saved to gallery",
+        "sp_failed": "Failed to capture clean screenshot",
+    },
+    "es": {
+        "lang_name": "Español",
+        "sec_lang": "Idioma de interfaz",
+        "lang_auto": "Sistema (Auto)",
+        "status_ready": "Sistema de defensa activo · Listo",
+        "status_vault_open": "Bóveda oculta activa: {name}",
+        "status_locked_settings": "Ajustes protegidos con PIN maestro",
+        "header_trusted": "1. Canal de Contacto de Confianza (SOS)",
+        "trusted_user": "@username o ID de confianza",
+        "trusted_user_sub": "Recibe un informe SOS silencioso en emergencias",
+        "bot_token": "Token de Bot SOS de respaldo (opc.)",
+        "bot_chat_id": "Chat ID del Bot de respaldo",
+        "test_sos": "Enviar informe SOS de prueba",
+        "test_sos_sent": "Informe SOS de prueba en cola",
+        "header_coercion": "2. Protocolos de Coacción",
+        "coercion_sub": "Códigos para pantalla de bloqueo ante amenazas",
+        "add_protocol": "Crear protocolo de coacción",
+        "manage_protocols": "Gestionar protocolos ({count})",
+        "no_protocols": "Aún no hay protocolos creados",
+        "header_vaults": "3. Bóvedas Ocultas y Capturas Privadas",
+        "add_vault": "Crear bóveda oculta",
+        "manage_vaults": "Bóvedas ocultas ({count})",
+        "exit_vault": "Salir de la bóveda actual",
+        "vault_ttl": "Salida automática de bóveda (TTL)",
+        "sp_menu_entry": "Capturas Privadas (Enmascarar chat)",
+        "sp_menu_sub": "Oculta nombres, avatares, hora y datos personales",
+        "header_stealth": "4. Sigilo de Pantalla y Protección",
+        "block_screenshots": "Bloqueo estricto de capturas (FLAG_SECURE)",
+        "block_screenshots_sub": "Desactivado por defecto — capturas normales permitidas",
+        "recents_mask": "Ocultar en Recientes",
+        "recents_mask_sub": "Disfraza la ventana como 'Servicios de Google Play'",
+        "stealth_notifs": "Notificaciones sigilosas",
+        "stealth_notifs_sub": "Oculta el texto entrante y alertas de bóvedas",
+        "intruder_trap": "Trampa de intrusos",
+        "intruder_trap_sub": "Alerta tras 3 intentos fallidos",
+        "usb_guard": "Detector de conexión USB",
+        "usb_guard_sub": "Alerta al conectar el teléfono bloqueado a un PC",
+        "usb_auto_wipe": "Autoborrado ante ataque USB",
+        "kill_word_header": "5. Disparadores, Juegos y Herramientas",
+        "kill_word": "Palabra clave de emergencia (Kill Word)",
+        "kill_word_sub": "Interceptada antes de enviarse al servidor",
+        "kill_word_saved_only": "Kill Word solo en Mensajes Guardados",
+        "dms_hours": "Dead Man's Switch (horas sin actividad)",
+        "dynamic_pin": "PIN dinámico por hora (HHMM)",
+        "settings_pin": "PIN maestro de ajustes del plugin",
+        "games_entry": "🎮 Centro de Juegos (Serpiente y Buscaminas)",
+        "games_sub": "Minijuegos integrados en Telegram + modo sigilo",
+        "presets_entry": "⚡ Ajustes rápidos de seguridad",
+        "passgen_entry": "🔐 Generador de contraseñas seguras",
+        "update_entry": "🔄 Buscar actualizaciones (GitHub)",
+        "analytics_entry": "📊 Analítica, gráficos y registro ({count})",
+        "backup_entry": "💾 Copia de seguridad cifrada",
+        "ctx_vault_add": "Mover a bóveda oculta",
+        "ctx_wipe_target": "Objetivo de borrado SOS",
+        "ctx_sp_toggle": "Modo captura",
+        "ctx_sp_capture": "Captura limpia",
+        "fake_battery_title": "0%",
+        "fake_battery_sub": "Batería críticamente baja. Apagando...",
+        "stealth_notif_text": "Servicios de Google Play · Sincronizando",
+        "sp_mode_on": "Modo de captura privada activado",
+        "sp_mode_off": "Modo de captura privada desactivado",
+        "sp_saved": "Captura limpia guardada en galería",
+        "sp_failed": "Error al crear captura limpia",
+    },
+}
+
+
+# ==============================================================================
+# 2. ВСПОМОГАТЕЛЬНЫЕ УТИЛИТЫ РЕФЛЕКСИИ, BITMAP И НАТИВНЫЕ ДИАЛОГИ
+# ==============================================================================
+
+_JLC_CACHE: Dict[str, Any] = {}
+_FIELD_CACHE: Dict[tuple, Any] = {}
+_FIELD_MISSING = object()
+_MAIN_HANDLER = None
+
+_ScreenCaptureCallbackProxy = None
+_PixelCopyListenerProxy = None
+_MediaContentObserverProxy = None
+_DialogClickListenerProxy = None
+_VIEW_SET_MEASURED = None
+
+_RAND_ADJ_RU = (
+    "Тихий", "Синий", "Лунный", "Тёплый", "Сонный", "Лесной", "Белый", "Ясный",
+    "Северный", "Рыжий", "Быстрый", "Утренний", "Зимний", "Мягкий", "Тёмный", "Лёгкий",
+)
+_RAND_NOUN_RU = (
+    "Лис", "Кот", "Енот", "Ветер", "Ручей", "Клён", "Снег", "Сокол",
+    "Чай", "Берег", "Туман", "Свет", "Кедр", "Луч", "Остров", "Маяк",
+)
+_ALNUM_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
+def _get_main_handler():
+    global _MAIN_HANDLER
+    if _MAIN_HANDLER is None:
+        _MAIN_HANDLER = Handler(Looper.getMainLooper())
+    return _MAIN_HANDLER
+
+
+def _ensure_dialog_click_proxy():
+    global _DialogClickListenerProxy
+    if _DialogClickListenerProxy is not None:
+        return _DialogClickListenerProxy
+
+    @java_subclass(JObject, DialogInterface.OnClickListener)
+    class _PyDialogClickListener(Base):
+        def __init__(self, fn):
+            self._fn = fn
+
+        @joverride()
+        def onClick(self, dialog, which):
+            if self._fn is not None:
+                try:
+                    self._fn(dialog, int(which))
+                except Exception as exc:
+                    try:
+                        BulletinHelper.show_error(f"Ошибка действия: {exc}")
+                    except Exception:
+                        pass
+
+    _DialogClickListenerProxy = _PyDialogClickListener
+    return _DialogClickListenerProxy
+
+
+def _make_dialog_listener(fn):
+    if fn is None:
+        return None
+    ProxyCls = _ensure_dialog_click_proxy()
+    return ProxyCls.new_instance(init_args=[fn]).java
+
+
+def _to_char_seq_array(items: List[str]):
+    arr = jarray(JCharSequence)(len(items))
+    for i, s in enumerate(items):
+        arr[i] = JString(str(s))
+    return arr
+
+
+def _resolve_activity(view_or_ctx: Any = None) -> Any:
+    ctx = None
+    if view_or_ctx is not None:
+        try:
+            if isinstance(view_or_ctx, Activity):
+                return view_or_ctx
+            if isinstance(view_or_ctx, View):
+                ctx = view_or_ctx.getContext()
+            elif isinstance(view_or_ctx, Context):
+                ctx = view_or_ctx
+        except Exception:
+            ctx = None
+
+    while ctx is not None:
+        if isinstance(ctx, Activity):
+            return ctx
+        if isinstance(ctx, ContextWrapper):
+            try:
+                base = ctx.getBaseContext()
+                if base is ctx:
+                    break
+                ctx = base
+            except Exception:
+                break
+        else:
+            break
+
+    try:
+        frag = get_last_fragment()
+        if frag is not None:
+            act = frag.getParentActivity()
+            if act is not None:
+                return act
+            ctx2 = frag.getContext()
+            while isinstance(ctx2, ContextWrapper):
+                if isinstance(ctx2, Activity):
+                    return ctx2
+                ctx2 = ctx2.getBaseContext()
+    except Exception:
+        pass
+
+    try:
+        LaunchAct = find_class("org.telegram.ui.LaunchActivity")
+        if LaunchAct is not None:
+            inst = _safe_get(LaunchAct, "instance")
+            if inst is not None:
+                return inst
+    except Exception:
+        pass
+
+    return None
+
+
+def _show_native_dialog(
+    act: Any,
+    title: str,
+    custom_view: Any = None,
+    items: Optional[List[str]] = None,
+    on_item_click: Any = None,
+    pos_text: Optional[str] = None,
+    on_pos_click: Any = None,
+    neg_text: Optional[str] = "Отмена",
+    on_dismiss: Any = None,
+):
+    frag = None
+    res_provider = None
+    try:
+        frag = get_last_fragment()
+        if frag is not None and hasattr(frag, "getResourceProvider"):
+            res_provider = frag.getResourceProvider()
+    except Exception:
+        pass
+
+    if ExteraAlertDialogBuilder is not None and on_dismiss is None:
+        try:
+            b = ExteraAlertDialogBuilder(act, res_provider) if res_provider is not None else ExteraAlertDialogBuilder(act)
+            b.set_title(str(title))
+            if custom_view is not None:
+                b.set_view(custom_view)
+            if items is not None and on_item_click is not None:
+                b.set_items(list(items), lambda bld, w: on_item_click(bld, int(w)))
+            if pos_text and on_pos_click is not None:
+                b.set_positive_button(str(pos_text), lambda bld, w: on_pos_click(bld, int(w)))
+            if neg_text:
+                b.set_negative_button(str(neg_text), lambda bld, w: bld.dismiss())
+            b.show()
+            return
+        except Exception:
+            pass
+
+    try:
+        if res_provider is not None:
+            builder = AlertDialog.Builder(act, res_provider)
+        else:
+            builder = AlertDialog.Builder(act)
+        builder.setTitle(str(title))
+        if custom_view is not None:
+            builder.setView(custom_view)
+        if items is not None and on_item_click is not None:
+            builder.setItems(_to_char_seq_array(items), _make_dialog_listener(on_item_click))
+        if pos_text and on_pos_click is not None:
+            builder.setPositiveButton(str(pos_text), _make_dialog_listener(on_pos_click))
+        if neg_text:
+            builder.setNegativeButton(str(neg_text), _make_dialog_listener(lambda d, w: on_dismiss() if on_dismiss else None))
+
+        dlg = builder.create()
+        if frag is not None and hasattr(frag, "showDialog"):
+            frag.showDialog(dlg)
+        else:
+            dlg.show()
+    except Exception as exc:
+        BulletinHelper.show_error(f"Ошибка диалога: {exc}")
+
+
+def _java_lang_class(class_name: str) -> Any:
+    cached = _JLC_CACHE.get(class_name)
+    if cached is not None:
+        return cached
+    jlc = None
+    try:
+        jlc = ApplicationLoader.applicationContext.getClassLoader().loadClass(class_name)
+    except Exception:
+        jlc = None
+    if jlc is None:
+        try:
+            jlc = JClass.forName(class_name)
+        except Exception:
+            jlc = None
+    if jlc is not None:
+        _JLC_CACHE[class_name] = jlc
+    return jlc
+
+
+def _resolve_field(obj: Any, field_name: str) -> Any:
+    cls = obj if isinstance(obj, JClass) else obj.getClass()
+    key = (str(cls.getName()), field_name)
+    cached = _FIELD_CACHE.get(key)
+    if cached is not None:
+        return None if cached is _FIELD_MISSING else cached
+
+    cur = cls
+    while cur is not None:
+        try:
+            f = cur.getDeclaredField(field_name)
+            f.setAccessible(True)
+            if len(_FIELD_CACHE) > 300:
+                _FIELD_CACHE.clear()
+            _FIELD_CACHE[key] = f
+            return f
+        except Exception:
+            cur = cur.getSuperclass()
+
+    if len(_FIELD_CACHE) > 300:
+        _FIELD_CACHE.clear()
+    _FIELD_CACHE[key] = _FIELD_MISSING
+    return None
+
+
+def _safe_get(obj: Any, field_name: str, default: Any = None) -> Any:
+    if obj is None:
+        return default
+    try:
+        f = _resolve_field(obj, field_name)
+        if f is None:
+            return default
+        target = None if isinstance(obj, JClass) else obj
+        val = f.get(target)
+        return default if val is None else val
+    except Exception:
+        return default
+
+
+def _safe_set(obj: Any, field_name: str, value: Any) -> bool:
+    if obj is None:
+        return False
+    try:
+        f = _resolve_field(obj, field_name)
+        if f is None:
+            return False
+        ftype = str(f.getType().getName())
+        if ftype == "int":
+            f.setInt(obj, jint(int(value)))
+        elif ftype == "long":
+            f.setLong(obj, jlong(int(value)))
+        elif ftype == "boolean":
+            f.setBoolean(obj, jboolean(bool(value)))
+        elif ftype == "float":
+            f.setFloat(obj, jfloat(float(value)))
+        else:
+            f.set(obj, value)
+        return True
+    except Exception:
+        return False
+
+
+def _set_measured_dimension(view: Any, width: int, height: int):
+    global _VIEW_SET_MEASURED
+    if _VIEW_SET_MEASURED is None:
+        ViewCls = _java_lang_class("android.view.View")
+        m = ViewCls.getDeclaredMethod("setMeasuredDimension", JInteger.TYPE, JInteger.TYPE)
+        m.setAccessible(True)
+        _VIEW_SET_MEASURED = m
+    _VIEW_SET_MEASURED.invoke(view, JInteger(int(width)), JInteger(int(height)))
+
+
+def _extract_dominant_color(bmp: Any) -> Optional[int]:
+    if bmp is None:
+        return None
+    sample_bmp = None
+    try:
+        if bmp.isRecycled():
+            return None
+        w = bmp.getWidth()
+        h = bmp.getHeight()
+        if w <= 0 or h <= 0:
+            return None
+        size = 12
+        sample_bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        canvas = Canvas(sample_bmp)
+        paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(bmp, Rect(0, 0, w, h), Rect(0, 0, size, size), paint)
+        buckets: Dict[int, List[int]] = {}
+        for y in range(size):
+            for x in range(size):
+                px = sample_bmp.getPixel(x, y)
+                if ((px >> 24) & 0xFF) < 128:
+                    continue
+                r = (px >> 16) & 0xFF
+                g = (px >> 8) & 0xFF
+                b = px & 0xFF
+                mx = max(r, g, b)
+                mn = min(r, g, b)
+                weight = 6 if (mx - mn > 24 and 28 < mx < 248) else (2 if 28 < mx < 245 else 1)
+                key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
+                entry = buckets.get(key)
+                if entry is None:
+                    buckets[key] = [weight, r * weight, g * weight, b * weight]
+                else:
+                    entry[0] += weight
+                    entry[1] += r * weight
+                    entry[2] += g * weight
+                    entry[3] += b * weight
+        if not buckets:
+            return None
+        best = max(buckets.values(), key=lambda e: e[0])
+        tw = max(1, best[0])
+        return Color.argb(
+            255,
+            min(255, max(0, best[1] // tw)),
+            min(255, max(0, best[2] // tw)),
+            min(255, max(0, best[3] // tw)),
+        )
+    except Exception:
+        return None
+    finally:
+        if sample_bmp is not None:
+            try:
+                sample_bmp.recycle()
+            except Exception:
+                pass
+
+
+def _extract_bitmap_from_image_receiver(image_receiver: Any) -> Any:
+    if image_receiver is None:
+        return None
+    try:
+        bmp = image_receiver.getBitmap()
+        if bmp is not None and not bmp.isRecycled():
+            return bmp
+    except Exception:
+        pass
+    try:
+        drawable = image_receiver.getDrawable()
+        if drawable is not None and hasattr(drawable, "getBitmap"):
+            bmp = drawable.getBitmap()
+            if bmp is not None and not bmp.isRecycled():
+                return bmp
+    except Exception:
+        pass
+    return None
+
+
+def _get_peer_display_parts(account: int, peer_id: int, user: Any = None, chat: Any = None) -> tuple:
+    try:
+        if user is not None:
+            fn = getattr(user, "first_name", None) or ""
+            ln = getattr(user, "last_name", None) or ""
+            if fn or ln:
+                return (fn, ln)
+        if chat is not None:
+            title = getattr(chat, "title", None) or ""
+            if title:
+                return (title, "")
+        mc = MessagesController.getInstance(account)
+        if mc is not None and peer_id != 0:
+            if peer_id > 0:
+                u = mc.getUser(jlong(peer_id))
+                if u is not None:
+                    return (getattr(u, "first_name", None) or "", getattr(u, "last_name", None) or "")
+            else:
+                c = mc.getChat(jlong(-peer_id))
+                if c is not None:
+                    return (getattr(c, "title", None) or "", "")
+    except Exception:
+        pass
+    return ("U", "")
+
+
+def _ensure_pixel_copy_proxy():
+    global _PixelCopyListenerProxy
+    if _PixelCopyListenerProxy is not None:
+        return _PixelCopyListenerProxy
+    if Build.VERSION.SDK_INT < 24:
+        return None
+
+    @java_subclass(JObject, PixelCopy.OnPixelCopyFinishedListener)
+    class _PyPixelCopyListener(Base):
+        def __init__(self, fn):
+            self._fn = fn
+
+        @joverride()
+        def onPixelCopyFinished(self, copyResult):
+            cb = self._fn
+            self._fn = None
+            if cb is not None:
+                try:
+                    cb(int(copyResult))
+                except Exception:
+                    pass
+            try:
+                self.jrelease()
+            except Exception:
+                pass
+
+    _PixelCopyListenerProxy = _PyPixelCopyListener
+    return _PixelCopyListenerProxy
+
+
+def _ensure_screen_capture_proxy():
+    global _ScreenCaptureCallbackProxy
+    if _ScreenCaptureCallbackProxy is not None:
+        return _ScreenCaptureCallbackProxy
+    if Build.VERSION.SDK_INT < 34:
+        return None
+    try:
+        ScreenCaptureCallbackClass = find_class("android.app.Activity$ScreenCaptureCallback")
+        if ScreenCaptureCallbackClass is None:
+            return None
+
+        @java_subclass(JObject, ScreenCaptureCallbackClass)
+        class _PyScreenCaptureCallback(Base):
+            def __init__(self, plugin):
+                self._plugin = plugin
+
+            @joverride()
+            def onScreenCaptured(self):
+                if self._plugin is not None:
+                    self._plugin._on_system_screenshot_detected(source="android14_callback")
+
+        _ScreenCaptureCallbackProxy = _PyScreenCaptureCallback
+        return _ScreenCaptureCallbackProxy
+    except Exception:
+        return None
+
+
+def _ensure_content_observer_proxy():
+    global _MediaContentObserverProxy
+    if _MediaContentObserverProxy is not None:
+        return _MediaContentObserverProxy
+    try:
+        @java_subclass(ContentObserver)
+        class _PyScreenshotContentObserver(Base):
+            def __init__(self, handler, plugin):
+                self._plugin = plugin
+
+            @joverload("onChange", ["boolean"])
+            def on_change_simple(self, self_change):
+                if self._plugin is not None:
+                    self._plugin._check_latest_mediastore_screenshot(None)
+
+            @joverload("onChange", ["boolean", "android.net.Uri"])
+            def on_change_uri(self, self_change, uri):
+                if self._plugin is not None:
+                    self._plugin._check_latest_mediastore_screenshot(uri)
+
+        _MediaContentObserverProxy = _PyScreenshotContentObserver
+        return _MediaContentObserverProxy
+    except Exception:
+        return None
+
+
+def _create_sp_notification_delegate(plugin: "PassGuardPlugin"):
+    @java_subclass(JObject, NotificationCenter.NotificationCenterDelegate)
+    class _PySPNotificationDelegate(Base):
+        def __init__(self, plg):
+            self._plugin = plg
+
+        @joverride()
+        def didReceivedNotification(self, notif_id, account, args):
+            try:
+                if int(notif_id) == NotificationCenter.screenshotTook and self._plugin is not None:
+                    self._plugin._on_system_screenshot_detected(source="notification_center")
+            except Exception:
+                pass
+
+    return _PySPNotificationDelegate.new_instance(init_args=[plugin])
+
+
+# ==============================================================================
+# 3. ВСТРОЕННЫЕ МИНИ-ИГРЫ (ЗМЕЙКА И САПЁР + СТЕЛС-ТРИГГЕР)
+# ==============================================================================
+
+def _create_snake_game_view(ctx: Any, plugin: "PassGuardPlugin", stop_flag: List[bool]):
+    @java_subclass(View)
+    class _NeonSnakeCanvasView(Base):
+        def __init__(self, context):
+            self._cols = 16
+            self._rows = 16
+            self._snake = [(8, 8), (7, 8), (6, 8)]
+            self._dir = (1, 0)
+            self._next_dir = (1, 0)
+            self._food = (12, 8)
+            self._score = 0
+            self._best = int(plugin.get_setting("game_snake_best", 0) or 0)
+            self._game_over = False
+            self._touch_x = 0.0
+            self._touch_y = 0.0
+            self._paint_bg = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._paint_grid = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._paint_snake = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._paint_head = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._paint_food = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._paint_txt = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._spawn_food()
+
+        def _spawn_food(self):
+            free = [
+                (x, y)
+                for x in range(self._cols)
+                for y in range(self._rows)
+                if (x, y) not in self._snake
+            ]
+            if free:
+                self._food = random.choice(free)
+
+        def step(self):
+            if stop_flag[0] or self._game_over:
+                return
+            self._dir = self._next_dir
+            hx, hy = self._snake[0]
+            nx = (hx + self._dir[0]) % self._cols
+            ny = (hy + self._dir[1]) % self._rows
+            if (nx, ny) in self._snake:
+                self._game_over = True
+                if self._score > self._best:
+                    self._best = self._score
+                    plugin.set_setting("game_snake_best", self._best, reload_settings=False)
+                self.invalidate()
+                return
+            self._snake.insert(0, (nx, ny))
+            if (nx, ny) == self._food:
+                self._score += 10
+                if self._score > self._best:
+                    self._best = self._score
+                    plugin.set_setting("game_snake_best", self._best, reload_settings=False)
+                self._spawn_food()
+            else:
+                self._snake.pop()
+            self.invalidate()
+
+        def reset_game(self):
+            self._snake = [(8, 8), (7, 8), (6, 8)]
+            self._dir = (1, 0)
+            self._next_dir = (1, 0)
+            self._score = 0
+            self._game_over = False
+            self._spawn_food()
+            self.invalidate()
+
+        @joverride()
+        def onMeasure(self, w_spec, h_spec):
+            w = View.MeasureSpec.getSize(w_spec)
+            if w <= 0:
+                w = AndroidUtilities.dp(300)
+            side = min(w, AndroidUtilities.dp(320))
+            _set_measured_dimension(self, side, side + AndroidUtilities.dp(38))
+
+        @joverride()
+        def onTouchEvent(self, event):
+            act = event.getActionMasked()
+            if act == MotionEvent.ACTION_DOWN:
+                self._touch_x = float(event.getX())
+                self._touch_y = float(event.getY())
+                if self._game_over:
+                    self.reset_game()
+                    return True
+                # Стелс-вход в первый контейнер по тапу по верхней строке счёта
+                if self._touch_y < float(AndroidUtilities.dp(34)) and bool(plugin.get_setting("game_stealth_entry", False)):
+                    vaults = plugin._load_secret_vaults()
+                    if vaults:
+                        stop_flag[0] = True
+                        plugin._activate_secret_vault(vaults[0])
+                        return True
+                return True
+            elif act == MotionEvent.ACTION_UP:
+                dx = float(event.getX()) - self._touch_x
+                dy = float(event.getY()) - self._touch_y
+                if abs(dx) > 18 or abs(dy) > 18:
+                    if abs(dx) > abs(dy):
+                        cand = (1, 0) if dx > 0 else (-1, 0)
+                    else:
+                        cand = (0, 1) if dy > 0 else (0, -1)
+                    if (cand[0] + self._dir[0], cand[1] + self._dir[1]) != (0, 0):
+                        self._next_dir = cand
+                return True
+            return True
+
+        @joverride()
+        def onDraw(self, canvas):
+            w = float(self.getWidth())
+            h = float(self.getHeight())
+            top_bar = float(AndroidUtilities.dp(36))
+            board_size = min(w, h - top_bar)
+            off_x = (w - board_size) / 2.0
+            cell = board_size / float(self._cols)
+
+            self._paint_bg.setColor(jint(Color.rgb(18, 22, 30)))
+            canvas.drawRoundRect(
+                RectF(0.0, 0.0, w, h),
+                float(AndroidUtilities.dp(14)),
+                float(AndroidUtilities.dp(14)),
+                self._paint_bg,
+            )
+
+            self._paint_txt.setColor(jint(Color.WHITE))
+            self._paint_txt.setTextSize(float(AndroidUtilities.dp(13)))
+            self._paint_txt.setTextAlign(Paint.Align.LEFT)
+            canvas.drawText(f"Счёт: {self._score}   Рекорд: {self._best}", float(AndroidUtilities.dp(14)), float(AndroidUtilities.dp(23)), self._paint_txt)
+
+            self._paint_grid.setColor(jint(Color.rgb(30, 36, 48)))
+            for r in range(self._rows):
+                for c in range(self._cols):
+                    gx = off_x + c * cell + 1.5
+                    gy = top_bar + r * cell + 1.5
+                    canvas.drawRect(gx, gy, gx + cell - 3.0, gy + cell - 3.0, self._paint_grid)
+
+            # Еда
+            fx = off_x + self._food[0] * cell + cell / 2.0
+            fy = top_bar + self._food[1] * cell + cell / 2.0
+            self._paint_food.setColor(jint(Color.rgb(255, 75, 110)))
+            canvas.drawCircle(fx, fy, cell * 0.36, self._paint_food)
+
+            # Змейка
+            self._paint_snake.setColor(jint(Color.rgb(46, 204, 113)))
+            self._paint_head.setColor(jint(Color.rgb(110, 255, 165)))
+            for idx, (sx, sy) in enumerate(self._snake):
+                px = off_x + sx * cell + 2.0
+                py = top_bar + sy * cell + 2.0
+                p = self._paint_head if idx == 0 else self._paint_snake
+                canvas.drawRoundRect(
+                    RectF(px, py, px + cell - 4.0, py + cell - 4.0),
+                    float(AndroidUtilities.dp(4)),
+                    float(AndroidUtilities.dp(4)),
+                    p,
+                )
+
+            if self._game_over:
+                self._paint_bg.setColor(jint(Color.argb(190, 10, 12, 18)))
+                canvas.drawRect(off_x, top_bar, off_x + board_size, top_bar + board_size, self._paint_bg)
+                self._paint_txt.setTextAlign(Paint.Align.CENTER)
+                self._paint_txt.setTextSize(float(AndroidUtilities.dp(18)))
+                canvas.drawText("ИГРА ОКОНЧЕНА", w / 2.0, top_bar + board_size * 0.45, self._paint_txt)
+                self._paint_txt.setTextSize(float(AndroidUtilities.dp(13)))
+                canvas.drawText("Нажмите на поле, чтобы начать заново", w / 2.0, top_bar + board_size * 0.56, self._paint_txt)
+
+    view = _NeonSnakeCanvasView.new_instance(ctx, init_args=[ctx])
+
+    def _tick():
+        if stop_flag[0]:
+            return
+        try:
+            view.step()
+        except Exception:
+            pass
+        run_on_ui_thread(_tick, 175)
+
+    run_on_ui_thread(_tick, 200)
+    return view
+
+
+def _create_minesweeper_view(ctx: Any, plugin: "PassGuardPlugin"):
+    @java_subclass(View)
+    class _MinesweeperCanvasView(Base):
+        def __init__(self, context):
+            self._n = 8
+            self._mines_total = 10
+            self._mines = set()
+            self._revealed = set()
+            self._flags = set()
+            self._flag_mode = False
+            self._status = "playing"  # playing | won | lost
+            self._p_bg = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._p_cell = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._p_txt = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._init_board()
+
+        def _init_board(self):
+            all_cells = [(r, c) for r in range(self._n) for c in range(self._n)]
+            self._mines = set(random.sample(all_cells, self._mines_total))
+            self._revealed = set()
+            self._flags = set()
+            self._status = "playing"
+            self.invalidate()
+
+        def _neighbors(self, r: int, c: int):
+            out = []
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    if dr == 0 and dc == 0:
+                        continue
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < self._n and 0 <= nc < self._n:
+                        out.append((nr, nc))
+            return out
+
+        def _count_adjacent(self, r: int, c: int) -> int:
+            return sum(1 for nb in self._neighbors(r, c) if nb in self._mines)
+
+        def _flood_reveal(self, r: int, c: int):
+            stack = [(r, c)]
+            while stack:
+                cr, cc = stack.pop()
+                if (cr, cc) in self._revealed or (cr, cc) in self._flags:
+                    continue
+                self._revealed.add((cr, cc))
+                if self._count_adjacent(cr, cc) == 0:
+                    for nb in self._neighbors(cr, cc):
+                        if nb not in self._revealed and nb not in self._mines:
+                            stack.append(nb)
+
+        @joverride()
+        def onMeasure(self, w_spec, h_spec):
+            w = View.MeasureSpec.getSize(w_spec)
+            if w <= 0:
+                w = AndroidUtilities.dp(300)
+            side = min(w, AndroidUtilities.dp(320))
+            _set_measured_dimension(self, side, side + AndroidUtilities.dp(44))
+
+        @joverride()
+        def onTouchEvent(self, event):
+            if event.getActionMasked() != MotionEvent.ACTION_UP:
+                return True
+            w = float(self.getWidth())
+            h = float(self.getHeight())
+            top_bar = float(AndroidUtilities.dp(42))
+            x = float(event.getX())
+            y = float(event.getY())
+
+            if y < top_bar:
+                if x < w * 0.5:
+                    self._flag_mode = not self._flag_mode
+                    self.invalidate()
+                else:
+                    self._init_board()
+                return True
+
+            if self._status != "playing":
+                self._init_board()
+                return True
+
+            board = min(w, h - top_bar)
+            off_x = (w - board) / 2.0
+            cell = board / float(self._n)
+            c = int((x - off_x) // cell)
+            r = int((y - top_bar) // cell)
+            if not (0 <= r < self._n and 0 <= c < self._n):
+                return True
+
+            pos = (r, c)
+            if self._flag_mode:
+                if pos not in self._revealed:
+                    if pos in self._flags:
+                        self._flags.remove(pos)
+                    else:
+                        self._flags.add(pos)
+                self.invalidate()
+                return True
+
+            if pos in self._flags:
+                return True
+
+            if pos in self._mines:
+                self._status = "lost"
+                self._revealed.update(self._mines)
+                self.invalidate()
+                return True
+
+            self._flood_reveal(r, c)
+            if len(self._revealed) >= (self._n * self._n - self._mines_total):
+                self._status = "won"
+            self.invalidate()
+            return True
+
+        @joverride()
+        def onDraw(self, canvas):
+            w = float(self.getWidth())
+            h = float(self.getHeight())
+            top_bar = float(AndroidUtilities.dp(42))
+            board = min(w, h - top_bar)
+            off_x = (w - board) / 2.0
+            cell = board / float(self._n)
+
+            self._p_bg.setColor(jint(Color.rgb(22, 26, 35)))
+            canvas.drawRoundRect(
+                RectF(0.0, 0.0, w, h),
+                float(AndroidUtilities.dp(14)),
+                float(AndroidUtilities.dp(14)),
+                self._p_bg,
+            )
+
+            self._p_txt.setColor(jint(Color.WHITE))
+            self._p_txt.setTextSize(float(AndroidUtilities.dp(13)))
+            self._p_txt.setTextAlign(Paint.Align.LEFT)
+            mode_lbl = "🚩 Флажок" if self._flag_mode else "⛏ Копать"
+            canvas.drawText(f"{mode_lbl} ({self._mines_total - len(self._flags)})", float(AndroidUtilities.dp(12)), float(AndroidUtilities.dp(26)), self._p_txt)
+
+            self._p_txt.setTextAlign(Paint.Align.RIGHT)
+            st_lbl = "🔄 Заново" if self._status == "playing" else ("🏆 Победа!" if self._status == "won" else "💥 Взрыв!")
+            canvas.drawText(st_lbl, w - float(AndroidUtilities.dp(12)), float(AndroidUtilities.dp(26)), self._p_txt)
+
+            num_colors = {
+                1: Color.rgb(52, 152, 219),
+                2: Color.rgb(46, 204, 113),
+                3: Color.rgb(231, 76, 60),
+                4: Color.rgb(155, 89, 182),
+                5: Color.rgb(230, 126, 34),
+            }
+
+            self._p_txt.setTextAlign(Paint.Align.CENTER)
+            self._p_txt.setTextSize(float(AndroidUtilities.dp(14)))
+            for r in range(self._n):
+                for c in range(self._n):
+                    cx = off_x + c * cell + 2.0
+                    cy = top_bar + r * cell + 2.0
+                    rect = RectF(cx, cy, cx + cell - 4.0, cy + cell - 4.0)
+                    pos = (r, c)
+                    if pos in self._revealed:
+                        if pos in self._mines:
+                            self._p_cell.setColor(jint(Color.rgb(192, 57, 43)))
+                            canvas.drawRoundRect(rect, 6.0, 6.0, self._p_cell)
+                            self._p_txt.setColor(jint(Color.WHITE))
+                            canvas.drawText("💣", cx + cell / 2.0 - 2.0, cy + cell * 0.65, self._p_txt)
+                        else:
+                            self._p_cell.setColor(jint(Color.rgb(38, 45, 58)))
+                            canvas.drawRoundRect(rect, 6.0, 6.0, self._p_cell)
+                            cnt = self._count_adjacent(r, c)
+                            if cnt > 0:
+                                self._p_txt.setColor(jint(num_colors.get(cnt, Color.WHITE)))
+                                canvas.drawText(str(cnt), cx + cell / 2.0 - 2.0, cy + cell * 0.65, self._p_txt)
+                    else:
+                        self._p_cell.setColor(jint(Color.rgb(56, 67, 88)))
+                        canvas.drawRoundRect(rect, 6.0, 6.0, self._p_cell)
+                        if pos in self._flags:
+                            self._p_txt.setColor(jint(Color.rgb(241, 196, 15)))
+                            canvas.drawText("🚩", cx + cell / 2.0 - 2.0, cy + cell * 0.65, self._p_txt)
+
+    return _MinesweeperCanvasView.new_instance(ctx, init_args=[ctx])
+
+
+# ==============================================================================
+# 4. ХУКИ PARANOIA (PASSCODE, ДИАЛОГИ, ПРОФИЛЬ, УВЕДОМЛЕНИЯ, KILL WORD)
+# ==============================================================================
+
+class PasscodeCheckHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        try:
+            if not param.args or len(param.args) < 1:
+                return
+            entered = str(param.args[0] or "").strip()
+            if not entered:
+                return
+            handled, allow_unlock = self.plugin._handle_lockscreen_code(entered)
+            if handled:
+                param.setResult(JBoolean(bool(allow_unlock)))
+        except Exception:
+            pass
+
+    def after_hooked_method(self, param):
+        try:
+            res = param.getResult()
+            if res is not None and not bool(res):
+                self.plugin._on_passcode_failed_attempt()
+            elif res is not None and bool(res):
+                self.plugin._on_passcode_success()
+        except Exception:
+            pass
+
+
+class DialogsFilterHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        try:
+            res = param.getResult()
+            if res is None:
+                return
+            filtered = self.plugin._filter_dialog_list(res)
+            if filtered is not None:
+                param.setResult(filtered)
+        except Exception:
+            pass
+
+
+class SpoofUserGetterHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        if self.plugin._in_spoof_hook or not self.plugin._active_spoof_data:
+            return
+        try:
+            user = param.getResult()
+            if user is None:
+                return
+            my_id = self.plugin._get_my_user_id()
+            if my_id != 0 and int(getattr(user, "id", 0) or 0) == my_id:
+                self.plugin._apply_spoof_to_user_obj(user)
+        except Exception:
+            pass
+
+
+class SpoofAvatarReceiverHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        if self.plugin._in_spoof_hook or self.plugin._spoof_avatar_drawable is None:
+            return
+        try:
+            args = param.args
+            if not args or args[0] is None:
+                return
+            my_id = self.plugin._get_my_user_id()
+            if my_id != 0 and int(getattr(args[0], "id", 0) or 0) == my_id:
+                self.plugin._in_spoof_hook = True
+                try:
+                    ir = param.thisObject
+                    ir.clearImage()
+                    ir.setImageBitmap(self.plugin._spoof_avatar_drawable)
+                finally:
+                    self.plugin._in_spoof_hook = False
+        except Exception:
+            self.plugin._in_spoof_hook = False
+
+
+class StealthNotificationHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        try:
+            if param.args and len(param.args) > 0:
+                msg_obj = param.args[0]
+                if msg_obj is not None and hasattr(msg_obj, "getDialogId"):
+                    did = int(msg_obj.getDialogId() or 0)
+                    if self.plugin._is_dialog_hidden(did):
+                        param.setResult(None)
+                        return
+            if self.plugin.get_setting("stealth_notifications", False):
+                if param.args and len(param.args) >= 2 and isinstance(param.args[1], str):
+                    param.args[1] = self.plugin._tr("stealth_notif_text")
+        except Exception:
+            pass
+
+
+class KillWordSendHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        try:
+            kw = str(self.plugin.get_setting("kill_word", "") or "").strip()
+            if not kw or not param.args:
+                return
+            first = param.args[0]
+            text = None
+            peer_id = 0
+            if isinstance(first, str):
+                text = first
+                if len(param.args) > 1:
+                    try:
+                        peer_id = int(param.args[1] or 0)
+                    except Exception:
+                        pass
+            else:
+                text = str(getattr(first, "message", "") or "")
+                try:
+                    peer_id = int(getattr(first, "peer", 0) or 0)
+                except Exception:
+                    pass
+            if not text or kw.lower() not in text.lower():
+                return
+            if bool(self.plugin.get_setting("kill_word_saved_only", False)):
+                my_id = self.plugin._get_my_user_id()
+                if my_id != 0 and peer_id != 0 and peer_id != my_id:
+                    return
+            param.setResult(None)
+            self.plugin._on_kill_word_triggered(kw)
+        except Exception:
+            pass
+
+
+# ==============================================================================
+# 5. ХУКИ SCREENSHOT PRIVACY
+# ==============================================================================
+
+class _SPUserNameInLayoutHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        plugin = self.plugin
+        if plugin._sp_layout_depth <= 0 or not plugin._sp_masking_active:
+            return
+        try:
+            if plugin._sp_author_name_depth > 0:
+                if not plugin.get_setting("sp_hide_nicknames", True):
+                    return
+            elif not plugin.get_setting("sp_hide_reply_names", True):
+                return
+            user = param.args[0] if param.args else None
+            if user is None:
+                return
+            uid = int(getattr(user, "id", 0) or 0)
+            param.setResult(plugin._sp_get_masked_name(uid))
+        except Exception:
+            pass
+
+
+class _SPAdminRankHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        if self.plugin._sp_masking_active and self.plugin.get_setting("sp_hide_tags", True):
+            param.setResult(None)
+
+
+class _SPAuthorNameHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        self.plugin._sp_author_name_depth += 1
+
+    def after_hooked_method(self, param):
+        self.plugin._sp_author_name_depth = max(0, self.plugin._sp_author_name_depth - 1)
+        if not self.plugin._sp_masking_active or not self.plugin.get_setting("sp_hide_nicknames", True):
+            return
+        try:
+            cell = param.thisObject
+            user = _safe_get(cell, "currentUser")
+            chat = _safe_get(cell, "currentChat")
+            msg = _safe_get(cell, "currentMessageObject")
+            peer_id = 0
+            if user is not None:
+                peer_id = int(getattr(user, "id", 0) or 0)
+            elif chat is not None:
+                peer_id = -int(getattr(chat, "id", 0) or 0)
+            elif msg is not None:
+                peer_id = int(msg.getFromChatId() or 0)
+            param.setResult(self.plugin._sp_get_masked_name(peer_id))
+        except Exception:
+            pass
+
+
+class _SPReplyNameFromDialogIdHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        if not self.plugin._sp_masking_active or not self.plugin.get_setting("sp_hide_reply_names", True):
+            return
+        try:
+            if param.getResult() is None:
+                return
+            peer_id = int(param.args[0] or 0)
+            param.setResult(self.plugin._sp_get_masked_name(peer_id))
+        except Exception:
+            pass
+
+
+class _SPAuthorStatusHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        if not self.plugin._sp_masking_active:
+            return
+        if self.plugin.get_setting("sp_hide_statuses", True) or self.plugin.get_setting("sp_hide_nicknames", True):
+            param.setResult(None)
+
+
+class _SPTimeStringHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        if not self.plugin._sp_masking_active:
+            return
+        mode = int(self.plugin.get_setting("sp_hide_time_mode", 0))
+        if mode == 3 or not param.getResult():
+            return
+        if mode in (0, 1):
+            param.setResult("")
+        elif mode == 2:
+            param.setResult("00:00")
+
+
+class _SPMeasureTimeHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        if not self.plugin._sp_masking_active:
+            return
+        mode = int(self.plugin.get_setting("sp_hide_time_mode", 0))
+        if mode == 3:
+            return
+        try:
+            cell = param.thisObject
+            cur_time = _safe_get(cell, "currentTimeString")
+            if not cur_time and mode != 1:
+                return
+            old_tw = int(_safe_get(cell, "timeTextWidth", 0) or 0)
+            old_w = int(_safe_get(cell, "timeWidth", 0) or 0)
+            if mode == 1:
+                _safe_set(cell, "currentTimeString", SpannableStringBuilder(""))
+                _safe_set(cell, "timeTextWidth", 0)
+                _safe_set(cell, "timeWidth", 0)
+                _safe_set(cell, "timeLayout", None)
+            elif mode == 0:
+                _safe_set(cell, "currentTimeString", SpannableStringBuilder(""))
+                _safe_set(cell, "timeTextWidth", 0)
+                _safe_set(cell, "timeWidth", max(0, old_w - old_tw))
+                _safe_set(cell, "timeLayout", None)
+            elif mode == 2:
+                fake = "00:00"
+                new_tw = int(math.ceil(Theme.chat_timePaint.measureText(fake)))
+                _safe_set(cell, "currentTimeString", SpannableStringBuilder(fake))
+                _safe_set(cell, "timeTextWidth", new_tw)
+                _safe_set(cell, "timeWidth", max(new_tw, old_w - old_tw + new_tw))
+        except Exception:
+            pass
+
+
+class _SPDrawTimeHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        if not self.plugin._sp_masking_active:
+            return
+        mode = int(self.plugin.get_setting("sp_hide_time_mode", 0))
+        if mode == 1:
+            param.setResult(None)
+            return
+        if mode == 0:
+            try:
+                cell = param.thisObject
+                msg = _safe_get(cell, "currentMessageObject")
+                if msg is not None and not msg.isOutOwner():
+                    if _safe_get(cell, "currentViewsString") is None and _safe_get(cell, "currentRepliesString") is None and not bool(_safe_get(cell, "isPinned", False)):
+                        param.setResult(None)
+            except Exception:
+                pass
+
+
+class _SPSetMessageContentHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        self.plugin._sp_layout_depth += 1
+
+    def after_hooked_method(self, param):
+        plugin = self.plugin
+        plugin._sp_layout_depth = max(0, plugin._sp_layout_depth - 1)
+        if not plugin._sp_masking_active:
+            return
+        cell = param.thisObject
+        try:
+            if plugin.get_setting("sp_hide_nicknames", True):
+                draw_name = bool(_safe_get(cell, "drawNameLayout", False))
+                name_layout = _safe_get(cell, "nameLayout")
+                if draw_name and name_layout is not None:
+                    user = _safe_get(cell, "currentUser")
+                    chat = _safe_get(cell, "currentChat")
+                    msg = _safe_get(cell, "currentMessageObject")
+                    peer_id = int(getattr(user, "id", 0) or 0) if user is not None else (-int(getattr(chat, "id", 0) or 0) if chat is not None else (int(msg.getFromChatId() or 0) if msg is not None else 0))
+                    masked = plugin._sp_get_masked_name(peer_id)
+                    old_lw = int(_safe_get(cell, "nameLayoutWidth", 0) or 0)
+                    old_nw = int(_safe_get(cell, "nameWidth", 0) or 0)
+                    bg_w = int(_safe_get(cell, "backgroundWidth", 0) or 0)
+                    max_allowed_w = max(AndroidUtilities.dp(60), old_nw + AndroidUtilities.dp(24), bg_w - AndroidUtilities.dp(28))
+                    desired_w = int(math.ceil(Theme.chat_namePaint.measureText(masked))) + AndroidUtilities.dp(4)
+                    avail_w = max(AndroidUtilities.dp(60), min(desired_w, max_allowed_w))
+                    ell_name = TextUtils.ellipsize(masked, Theme.chat_namePaint, avail_w, TextUtils.TruncateAt.END)
+                    new_name_layout = StaticLayout(ell_name, Theme.chat_namePaint, avail_w + AndroidUtilities.dp(2), Layout.Alignment.ALIGN_NORMAL, 1.0, 0.0, False)
+                    new_lw = int(math.ceil(new_name_layout.getLineWidth(0))) if new_name_layout.getLineCount() > 0 else 0
+                    _safe_set(cell, "nameLayout", new_name_layout)
+                    _safe_set(cell, "currentNameString", masked)
+                    _safe_set(cell, "nameLayoutWidth", new_lw)
+                    _safe_set(cell, "nameWidth", max(new_lw, old_nw - old_lw + new_lw))
+
+            if plugin.get_setting("sp_hide_tags", True):
+                _safe_set(cell, "adminLayout", None)
+                _safe_set(cell, "adminLayoutIsAdmin", False)
+                _safe_set(cell, "adminLayoutIsOwner", False)
+                _safe_set(cell, "adminLayoutIsTag", False)
+        except Exception:
+            pass
+
+
+class _SPMessageCellAvatarHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        if not self.plugin._sp_masking_active or not self.plugin.get_setting("sp_hide_avatars", True):
+            return
+        try:
+            cell = param.thisObject
+            if not bool(_safe_get(cell, "isAvatarVisible", False)) and not bool(_safe_get(cell, "drawNameAvatar", False)):
+                return
+            avatar_image = _safe_get(cell, "avatarImage")
+            avatar_drawable = _safe_get(cell, "avatarDrawable")
+            if avatar_image is None or avatar_drawable is None:
+                return
+            user = _safe_get(cell, "currentUser")
+            chat = _safe_get(cell, "currentChat")
+            msg = param.args[0] if param.args and len(param.args) > 0 else _safe_get(cell, "currentMessageObject")
+            peer_id = int(getattr(user, "id", 0) or 0) if user is not None else (-int(getattr(chat, "id", 0) or 0) if chat is not None else (int(msg.getFromChatId() or 0) if msg is not None else 0))
+            self.plugin._sp_apply_masked_avatar(avatar_drawable, avatar_image, UserConfig.selectedAccount, peer_id, user=user, chat=chat)
+        except Exception:
+            pass
+
+
+class _SPChatAvatarContainerAvatarHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        if not self.plugin._sp_masking_active:
+            return
+        if not (self.plugin.get_setting("sp_hide_avatars", True) and self.plugin.get_setting("sp_hide_header_avatar", True)):
+            return
+        try:
+            container = param.thisObject
+            img_view = _safe_get(container, "avatarImageView")
+            avatar_drawable = _safe_get(container, "avatarDrawable")
+            if img_view is None or avatar_drawable is None:
+                return
+            fragment = _safe_get(container, "parentFragment")
+            peer_id = int(fragment.getDialogId() or 0) if fragment is not None else 0
+            self.plugin._sp_apply_masked_avatar(
+                avatar_drawable,
+                img_view.getImageReceiver(),
+                UserConfig.selectedAccount,
+                peer_id,
+                user=fragment.getCurrentUser() if fragment else None,
+                chat=fragment.getCurrentChat() if fragment else None,
+                image_view=img_view,
+            )
+        except Exception:
+            pass
+
+
+class _SPChatAvatarContainerTitleHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def before_hooked_method(self, param):
+        if not self.plugin._sp_masking_active or not self.plugin.get_setting("sp_hide_header_name", True):
+            return
+        try:
+            if param.args and len(param.args) >= 1:
+                param.args[0] = self.plugin._sp_get_header_placeholder(param.thisObject)
+        except Exception:
+            pass
+
+
+class _SPChatAvatarContainerSubtitleHook(MethodHook):
+    def __init__(self, plugin: "PassGuardPlugin"):
+        self.plugin = plugin
+
+    def after_hooked_method(self, param):
+        if not self.plugin._sp_masking_active or not self.plugin.get_setting("sp_hide_header_subtitle", True):
+            return
+        try:
+            sub_view = param.thisObject.getSubtitleTextView()
+            if sub_view is not None:
+                self.plugin._sp_save_container_subtitle_visible(param.thisObject, sub_view.getVisibility() != View.GONE)
+                sub_view.setVisibility(View.GONE)
+        except Exception:
+            pass
+
+
+# ==============================================================================
+# 6. НАТИВНЫЕ ГРАФИКИ БЕЗОПАСНОСТИ НА CANVAS
+# ==============================================================================
+
+def _create_security_chart_view(ctx: Any, paranoia_score: int, categories: Dict[str, int], vaults_count: int):
+    @java_subclass(View)
+    class _SecurityChartCanvasView(Base):
+        def __init__(self, context):
+            self._score = max(0, min(100, int(paranoia_score)))
+            self._cats = dict(categories)
+            self._vaults = int(vaults_count)
+            self._bg_paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._arc_bg = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._arc_fg = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._bar_paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._text_paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            self._sub_paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        @joverride()
+        def onMeasure(self, w_spec, h_spec):
+            w = View.MeasureSpec.getSize(w_spec)
+            if w <= 0:
+                w = AndroidUtilities.dp(320)
+            _set_measured_dimension(self, w, AndroidUtilities.dp(240))
+
+        @joverride()
+        def onDraw(self, canvas):
+            w = float(self.getWidth())
+            h = float(self.getHeight())
+            if w <= 0 or h <= 0:
+                return
+
+            self._bg_paint.setColor(jint(Color.argb(30, 120, 140, 180)))
+            canvas.drawRoundRect(
+                RectF(0.0, 0.0, w, h),
+                float(AndroidUtilities.dp(16)),
+                float(AndroidUtilities.dp(16)),
+                self._bg_paint,
+            )
+
+            cx = w * 0.24
+            cy = h * 0.45
+            rad = min(w * 0.16, h * 0.30)
+
+            self._arc_bg.setStyle(Paint.Style.STROKE)
+            self._arc_bg.setStrokeWidth(float(AndroidUtilities.dp(10)))
+            self._arc_bg.setColor(jint(Color.argb(55, 150, 150, 150)))
+            oval = RectF(cx - rad, cy - rad, cx + rad, cy + rad)
+            canvas.drawArc(oval, -90.0, 360.0, False, self._arc_bg)
+
+            self._arc_fg.setStyle(Paint.Style.STROKE)
+            self._arc_fg.setStrokeCap(Paint.Cap.ROUND)
+            self._arc_fg.setStrokeWidth(float(AndroidUtilities.dp(10)))
+            if self._score >= 75:
+                self._arc_fg.setColor(jint(Color.rgb(0x2E, 0xCC, 0x71)))
+            elif self._score >= 45:
+                self._arc_fg.setColor(jint(Color.rgb(0xF3, 0x9C, 0x12)))
+            else:
+                self._arc_fg.setColor(jint(Color.rgb(0xE7, 0x4C, 0x3C)))
+            sweep = 360.0 * (float(self._score) / 100.0)
+            canvas.drawArc(oval, -90.0, sweep, False, self._arc_fg)
+
+            self._text_paint.setColor(jint(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)))
+            self._text_paint.setTextSize(float(AndroidUtilities.dp(18)))
+            self._text_paint.setTextAlign(Paint.Align.CENTER)
+            canvas.drawText(f"{self._score}%", cx, cy + float(AndroidUtilities.dp(6)), self._text_paint)
+
+            self._sub_paint.setColor(jint(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)))
+            self._sub_paint.setTextSize(float(AndroidUtilities.dp(11)))
+            self._sub_paint.setTextAlign(Paint.Align.CENTER)
+            canvas.drawText("Индекс защиты", cx, cy + rad + float(AndroidUtilities.dp(20)), self._sub_paint)
+
+            labels = [
+                ("attack", "Атаки", Color.rgb(0xE7, 0x4C, 0x3C)),
+                ("emergency", "ЧП/SOS", Color.rgb(0xE6, 0x7E, 0x22)),
+                ("vault", "Контейнеры", Color.rgb(0x34, 0x98, 0xDB)),
+                ("info", "Система", Color.rgb(0x2E, 0xCC, 0x71)),
+            ]
+            max_val = max([1] + [int(self._cats.get(k, 0)) for k, _, _ in labels])
+            start_x = w * 0.48
+            bar_w = (w - start_x - float(AndroidUtilities.dp(24))) / 4.0
+            base_y = h * 0.72
+            max_bar_h = h * 0.48
+
+            for idx, (key, title, col) in enumerate(labels):
+                val = int(self._cats.get(key, 0))
+                bh = max(float(AndroidUtilities.dp(6)), max_bar_h * (float(val) / float(max_val)))
+                bx = start_x + idx * bar_w + bar_w * 0.2
+                bw = bar_w * 0.6
+                self._bar_paint.setColor(jint(col))
+                canvas.drawRoundRect(
+                    RectF(bx, base_y - bh, bx + bw, base_y),
+                    float(AndroidUtilities.dp(6)),
+                    float(AndroidUtilities.dp(6)),
+                    self._bar_paint,
+                )
+                canvas.drawText(str(val), bx + bw / 2.0, base_y - bh - float(AndroidUtilities.dp(5)), self._sub_paint)
+                canvas.drawText(title, bx + bw / 2.0, base_y + float(AndroidUtilities.dp(15)), self._sub_paint)
+
+            canvas.drawText(
+                f"Активных контейнеров: {self._vaults}",
+                start_x + (w - start_x) * 0.45,
+                h - float(AndroidUtilities.dp(12)),
+                self._sub_paint,
+            )
+
+    return _SecurityChartCanvasView.new_instance(ctx, init_args=[ctx])
+
+
+# ==============================================================================
+# 7. ОСНОВНОЙ КЛАСС ПЛАГИНА
+# ==============================================================================
+
+class PassGuardPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._failed_attempts = 0
+        self._passcode_hook_ref = None
+        self._dialog_hook_refs: List[Any] = []
+        self._spoof_hook_refs: List[Any] = []
+        self._sp_hook_refs: List[Any] = []
+        self._menu_item_handles: List[Any] = []
+
+        self._hidden_ids = set()
+        self._wipe_hidden_ids = set()
+        self._hidden_active = False
+        self._active_vault_id: Optional[str] = None
+        self._active_vault_allowed_ids: Optional[set] = None
+        self._cached_my_user_id = 0
+
+        self._real_profile_backup: Dict[str, Any] = {}
+        self._active_spoof_data: Optional[Dict[str, Any]] = None
+        self._spoof_avatar_drawable = None
+        self._in_spoof_hook = False
+
+        self._ui_handler = Handler(Looper.getMainLooper())
+        self._settings_unlocked = False
+        self._battery_overlay_view = None
+        self._battery_tap_count = 0
+        self._battery_tap_ts = 0.0
+        self._audit_log: List[Dict[str, Any]] = []
+
+        self._sp_masking_active = False
+        self._sp_capturing_now = False
+        self._sp_last_screenshot_ts = 0.0
+        self._sp_ignore_observer_until = 0.0
+        self._sp_dominant_color_cache: Dict[int, int] = {}
+        self._sp_random_color_cache: Dict[int, int] = {}
+        self._sp_container_subtitle_visible: Dict[int, bool] = {}
+        self._sp_alias_map: Dict[int, str] = {}
+        self._sp_alias_counter = 0
+        self._sp_layout_depth = 0
+        self._sp_author_name_depth = 0
+
+        self._sp_notif_delegate = None
+        self._sp_notif_accounts: List[int] = []
+        self._sp_screen_capture_cb = None
+        self._sp_registered_activity = None
+        self._sp_content_observer = None
+        self._app_in_foreground = True
+        self._seen_mediastore_ids = set()
+
+    def _tr(self, key: str, **kwargs) -> str:
+        lang_idx = int(self.get_setting("ui_language", 0) or 0)
+        lang_map = {1: "ru", 2: "uk", 3: "en", 4: "es"}
+        lang = lang_map.get(lang_idx)
+        if not lang:
+            try:
+                sys_lang = str(LocaleController.getInstance().getCurrentLocale().getLanguage() or "ru").lower()
+                if sys_lang.startswith("uk"):
+                    lang = "uk"
+                elif sys_lang.startswith("es"):
+                    lang = "es"
+                elif sys_lang.startswith("en"):
+                    lang = "en"
+                else:
+                    lang = "ru"
+            except Exception:
+                lang = "ru"
+        table = I18N.get(lang, I18N["ru"])
+        text = table.get(key) or I18N["ru"].get(key) or key
+        if kwargs:
+            try:
+                return text.format(**kwargs)
+            except Exception:
+                return text
+        return text
+
+    # ------------------------------------------------------------------ LIFECYCLE
+
+    def on_plugin_load(self):
+        self._audit_log = self._load_audit_log()
+        self._wipe_hidden_ids = self._load_wipe_hidden_ids()
+        self._rebuild_hidden_ids_cache()
+
+        if self.get_setting("sp_capture_mode", None) is None:
+            self.set_setting("sp_capture_mode", 1, reload_settings=False)
+        if self.get_setting("block_screenshots", None) is None:
+            self.set_setting("block_screenshots", False, reload_settings=False)
+
+        self._sp_masking_active = bool(self.get_setting("sp_manual_masking", False))
+        self._app_in_foreground = True
+
+        self._install_core_hooks()
+        self._install_sp_hooks()
+        self._sync_menu_items()
+        self._sync_sp_detectors_state()
+        self._apply_window_stealth_flags()
+        self._update_last_active_timestamp()
+        self._check_dead_mans_switch()
+
+    def on_plugin_unload(self):
+        self._exit_secret_vault(silent=True)
+        self._sp_masking_active = False
+        self._unregister_sp_detectors()
+        self._remove_menu_items()
+
+        for ref in [self._passcode_hook_ref] + self._dialog_hook_refs + self._spoof_hook_refs + self._sp_hook_refs:
+            if ref is not None:
+                try:
+                    self.unhook_method(ref)
+                except Exception:
+                    pass
+        self._passcode_hook_ref = None
+        self._dialog_hook_refs.clear()
+        self._spoof_hook_refs.clear()
+        self._sp_hook_refs.clear()
+        self._remove_fake_battery_overlay()
+        _FIELD_CACHE.clear()
+
+    def on_app_event(self, event_type: AppEvent):
+        if event_type == AppEvent.RESUME:
+            self._app_in_foreground = True
+            self._update_last_active_timestamp()
+            self._apply_window_stealth_flags()
+            self._sync_sp_detectors_state()
+            self._check_usb_guard()
+        elif event_type == AppEvent.PAUSE:
+            self._app_in_foreground = False
+            self._update_last_active_timestamp()
+            self._unregister_sp_detectors()
+            if self._hidden_active and bool(self.get_setting("exit_vault_on_pause", True)):
+                self._exit_secret_vault(silent=True)
+
+    # ------------------------------------------------------------------ HOOK INSTALLATION
+
+    def _safe_hook(self, class_name: str, method_name: str, hook_obj: MethodHook, bucket: List[Any]):
+        jlc = _java_lang_class(class_name)
+        targets = [jlc] if jlc is not None else []
+        if jlc is None:
+            try:
+                p = find_class(class_name)
+                if p is not None:
+                    targets.append(p)
+            except Exception:
+                pass
+        for t in targets:
+            try:
+                res = self.hook_all_methods(t, method_name, hook_obj)
+                if isinstance(res, list):
+                    bucket.extend(res)
+                elif res is not None:
+                    bucket.append(res)
+                return True
+            except Exception:
+                pass
+        return False
+
+    def _install_core_hooks(self):
+        pc_hook = PasscodeCheckHook(self)
+        tmp: List[Any] = []
+        self._safe_hook("org.telegram.messenger.UserConfig", "checkPasscode", pc_hook, tmp)
+        if tmp:
+            self._passcode_hook_ref = tmp[0]
+
+        dlg_hook = DialogsFilterHook(self)
+        self._safe_hook("org.telegram.messenger.MessagesController", "getDialogs", dlg_hook, self._dialog_hook_refs)
+        self._safe_hook("org.telegram.messenger.MessagesController", "getAllDialogs", dlg_hook, self._dialog_hook_refs)
+
+        spoof_user_hook = SpoofUserGetterHook(self)
+        self._safe_hook("org.telegram.messenger.MessagesController", "getUser", spoof_user_hook, self._spoof_hook_refs)
+        self._safe_hook("org.telegram.messenger.UserConfig", "getCurrentUser", spoof_user_hook, self._spoof_hook_refs)
+        self._safe_hook("org.telegram.messenger.ImageReceiver", "setForUserOrChat", SpoofAvatarReceiverHook(self), self._spoof_hook_refs)
+
+        notif_hook = StealthNotificationHook(self)
+        self._safe_hook("org.telegram.messenger.NotificationsController", "showOrUpdateNotification", notif_hook, self._dialog_hook_refs)
+        self._safe_hook("org.telegram.messenger.NotificationsController", "processNewMessages", notif_hook, self._dialog_hook_refs)
+
+        kw_hook = KillWordSendHook(self)
+        self._safe_hook("org.telegram.messenger.SendMessagesHelper", "sendMessage", kw_hook, self._dialog_hook_refs)
+
+    def _install_sp_hooks(self):
+        CMC = "org.telegram.ui.Cells.ChatMessageCell"
+        self._safe_hook(CMC, "getAuthorName", _SPAuthorNameHook(self), self._sp_hook_refs)
+        self._safe_hook(CMC, "getNameFromDialogId", _SPReplyNameFromDialogIdHook(self), self._sp_hook_refs)
+        self._safe_hook(CMC, "getAuthorStatus", _SPAuthorStatusHook(self), self._sp_hook_refs)
+        self._safe_hook(CMC, "timeString", _SPTimeStringHook(self), self._sp_hook_refs)
+        self._safe_hook(CMC, "measureTime", _SPMeasureTimeHook(self), self._sp_hook_refs)
+        self._safe_hook(CMC, "drawTime", _SPDrawTimeHook(self), self._sp_hook_refs)
+        self._safe_hook(CMC, "setMessageContent", _SPSetMessageContentHook(self), self._sp_hook_refs)
+        self._safe_hook(CMC, "setAvatar", _SPMessageCellAvatarHook(self), self._sp_hook_refs)
+
+        uname_hook = _SPUserNameInLayoutHook(self)
+        self._safe_hook("org.telegram.messenger.UserObject", "getUserName", uname_hook, self._sp_hook_refs)
+        self._safe_hook("org.telegram.messenger.UserObject", "getFirstName", uname_hook, self._sp_hook_refs)
+        self._safe_hook("org.telegram.messenger.MessagesController", "getAdminRank", _SPAdminRankHook(self), self._sp_hook_refs)
+
+        CAC = "org.telegram.ui.Components.ChatAvatarContainer"
+        self._safe_hook(CAC, "checkAndUpdateAvatar", _SPChatAvatarContainerAvatarHook(self), self._sp_hook_refs)
+        self._safe_hook(CAC, "setTitle", _SPChatAvatarContainerTitleHook(self), self._sp_hook_refs)
+        self._safe_hook(CAC, "updateSubtitle", _SPChatAvatarContainerSubtitleHook(self), self._sp_hook_refs)
+
+    # ------------------------------------------------------------------ MENU ITEMS
+
+    def _sync_menu_items(self):
+        self._remove_menu_items()
+        try:
+            h1 = self.add_menu_item(
+                MenuItemData(
+                    menu_type=MenuItemType.CHAT_ACTION_MENU,
+                    text=self._tr("ctx_vault_add"),
+                    on_click=self._on_ctx_vault_toggle,
+                    icon="msg_archive",
+                    priority=60,
+                )
+            )
+            if h1:
+                self._menu_item_handles.append(h1)
+
+            h2 = self.add_menu_item(
+                MenuItemData(
+                    menu_type=MenuItemType.CHAT_ACTION_MENU,
+                    text=self._tr("ctx_wipe_target"),
+                    on_click=self._on_ctx_wipe_target_toggle,
+                    icon="msg_delete",
+                    priority=59,
+                )
+            )
+            if h2:
+                self._menu_item_handles.append(h2)
+
+            if bool(self.get_setting("sp_show_chat_menu", True)):
+                h3 = self.add_menu_item(
+                    MenuItemData(
+                        menu_type=MenuItemType.CHAT_ACTION_MENU,
+                        text=self._tr("ctx_sp_toggle"),
+                        on_click=self._on_ctx_sp_toggle,
+                        icon="msg_secret",
+                        priority=50,
+                    )
+                )
+                if h3:
+                    self._menu_item_handles.append(h3)
+
+                h4 = self.add_menu_item(
+                    MenuItemData(
+                        menu_type=MenuItemType.CHAT_ACTION_MENU,
+                        text=self._tr("ctx_sp_capture"),
+                        on_click=self._on_ctx_sp_capture,
+                        icon="msg_gallery",
+                        priority=49,
+                    )
+                )
+                if h4:
+                    self._menu_item_handles.append(h4)
+        except Exception:
+            pass
+
+    def _remove_menu_items(self):
+        for handle in list(self._menu_item_handles):
+            try:
+                self.remove_menu_item(handle)
+            except Exception:
+                pass
+        self._menu_item_handles.clear()
+
+    @staticmethod
+    def _extract_dialog_id(context: Dict[str, Any]) -> int:
+        if isinstance(context, dict):
+            for key in ("dialog_id", "dialogId", "chat_id", "chatId", "user_id", "userId"):
+                val = context.get(key)
+                if val is not None:
+                    try:
+                        num = int(val)
+                        if num != 0:
+                            if key in ("chat_id", "chatId") and num > 0:
+                                return -num
+                            return num
+                    except Exception:
+                        pass
+        try:
+            frag = get_last_fragment()
+            if frag is not None and hasattr(frag, "getDialogId"):
+                return int(frag.getDialogId() or 0)
+        except Exception:
+            pass
+        return 0
+
+    def _on_ctx_vault_toggle(self, context: Dict[str, Any] = None):
+        did = self._extract_dialog_id(context or {})
+        if did == 0:
+            BulletinHelper.show_error("Не удалось определить ID чата")
+            return
+        vaults = self._load_secret_vaults()
+        if not vaults:
+            BulletinHelper.show_info("Сначала создайте контейнер «Двойного дна» в настройках плагина")
+            return
+
+        act = _resolve_activity()
+        if act is None:
+            return
+
+        titles = [
+            f"{'✓ ' if did in (v.get('dialog_ids') or []) else '+ '}{v.get('name', 'Контейнер')} ({len(v.get('dialog_ids') or [])})"
+            for v in vaults
+        ]
+
+        def _on_pick(dialog_iface, which):
+            idx = int(which)
+            if 0 <= idx < len(vaults):
+                v = vaults[idx]
+                ids = list(v.get("dialog_ids") or [])
+                if did in ids:
+                    ids.remove(did)
+                    v["dialog_ids"] = ids
+                    self._save_secret_vaults(vaults)
+                    self._rebuild_hidden_ids_cache()
+                    self._refresh_dialogs_ui()
+                    BulletinHelper.show_info(f"Чат убран из «{v.get('name')}»")
+                else:
+                    ids.append(did)
+                    v["dialog_ids"] = ids
+                    self._save_secret_vaults(vaults)
+                    self._rebuild_hidden_ids_cache()
+                    self._refresh_dialogs_ui()
+                    BulletinHelper.show_success(f"Чат перенесён в «{v.get('name')}»")
+
+        _show_native_dialog(act=act, title=f"Контейнер для чата {did}", items=titles, on_item_click=_on_pick)
+
+    def _on_ctx_wipe_target_toggle(self, context: Dict[str, Any] = None):
+        did = self._extract_dialog_id(context or {})
+        if did == 0:
+            BulletinHelper.show_error("Не удалось определить ID чата")
+            return
+        protos = self._load_coercion_protocols()
+        if not protos:
+            BulletinHelper.show_info("Сначала создайте протокол принуждения в настройках плагина")
+            return
+
+        act = _resolve_activity()
+        if act is None:
+            return
+
+        labels = [
+            f"{'✓ ' if any(int(t.get('dialog_id', 0)) == did for t in ((p.get('wipe_config') or {}).get('targets') or [])) else '+ '}{p.get('name', 'Протокол')}"
+            for p in protos
+        ]
+
+        def _on_pick(dialog_iface, which):
+            idx = int(which)
+            if 0 <= idx < len(protos):
+                p = protos[idx]
+                wc = p.setdefault("wipe_config", {"enabled": True, "targeting_mode": "blacklist", "targets": [], "whitelist_ids": []})
+                wc["enabled"] = True
+                targets = list(wc.get("targets") or [])
+                if any(int(t.get("dialog_id", 0)) == did for t in targets):
+                    wc["targets"] = [t for t in targets if int(t.get("dialog_id", 0)) != did]
+                    self._save_coercion_protocols(protos)
+                    BulletinHelper.show_info(f"Чат удалён из целей «{p.get('name')}»")
+                else:
+                    targets.append({"dialog_id": did, "title": str(did), "modes": ["leave_chat", "clear_history", "delete_dialog"]})
+                    wc["targets"] = targets
+                    self._save_coercion_protocols(protos)
+                    BulletinHelper.show_success(f"Чат добавлен в цели «{p.get('name')}»")
+
+        _show_native_dialog(act=act, title=f"Цель зачистки ЧП ({did})", items=labels, on_item_click=_on_pick)
+
+    def _on_ctx_sp_toggle(self, context: Dict[str, Any] = None):
+        new_state = not self._sp_masking_active
+        self._sp_masking_active = new_state
+        self.set_setting("sp_manual_masking", new_state, reload_settings=False)
+        if not new_state:
+            self._sp_clear_aliases()
+        self._sp_refresh_current_chat()
+        BulletinHelper.show_info(self._tr("sp_mode_on" if new_state else "sp_mode_off"))
+
+    def _on_ctx_sp_capture(self, context: Dict[str, Any] = None):
+        self._sp_capture_clean_screenshot(delete_original_uri=None)
+
+    # ------------------------------------------------------------------ SETTINGS UI
+
+    def create_settings(self) -> List[Any]:
+        pin_code = str(self.get_setting("settings_lock_code", "") or "").strip()
+        if pin_code and not self._settings_unlocked:
+            return [
+                Header(text="Параноя / Paranoia Security"),
+                Divider(text=self._tr("status_locked_settings")),
+                Text(
+                    text="Разблокировать настройки мастер-паролем",
+                    icon="msg_secret",
+                    on_click=self._prompt_unlock_settings,
+                ),
+            ]
+
+        vaults = self._load_secret_vaults()
+        protos = self._load_coercion_protocols()
+        status_line = (
+            self._tr("status_vault_open", name=self._active_vault_id)
+            if self._hidden_active
+            else self._tr("status_ready")
+        )
+
+        items: List[Any] = [
+            Divider(text=f"{status_line} · v{__version__}"),
+            Selector(
+                key="ui_language",
+                text=self._tr("sec_lang"),
+                icon="msg_translate",
+                default=0,
+                items=[self._tr("lang_auto"), "Русский", "Українська", "English", "Español"],
+                on_change=lambda v: self.reload_settings(),
+            ),
+            Text(
+                text=self._tr("games_entry"),
+                subtext=self._tr("games_sub"),
+                icon="msg_bot",
+                create_sub_fragment=self._create_games_subpage,
+            ),
+            Text(
+                text=self._tr("presets_entry"),
+                subtext="Обычный, Усиленный и Максимальная паранойя в один тап",
+                icon="msg_settings",
+                on_click=self._on_presets_click,
+            ),
+
+            # 1. Доверенное лицо
+            Header(text=self._tr("header_trusted")),
+            Input(
+                key="trusted_username",
+                text=self._tr("trusted_user"),
+                subtext=self._tr("trusted_user_sub"),
+                icon="msg_contacts",
+                default="",
+            ),
+            Input(
+                key="trusted_bot_token",
+                text=self._tr("bot_token"),
+                icon="msg_bot",
+                default="",
+            ),
+            Input(
+                key="trusted_bot_chat_id",
+                text=self._tr("bot_chat_id"),
+                icon="msg_info",
+                default="",
+            ),
+            Text(
+                text=self._tr("test_sos"),
+                icon="msg_send",
+                on_click=self._on_test_sos_click,
+            ),
+
+            # 2. Кризисные протоколы принуждения
+            Header(text=self._tr("header_coercion")),
+            Divider(text=self._tr("coercion_sub")),
+            Text(
+                text=self._tr("add_protocol"),
+                icon="msg_add",
+                on_click=self._on_create_protocol_click,
+            ),
+            Text(
+                text=self._tr("manage_protocols", count=len(protos)),
+                subtext=self._tr("no_protocols") if not protos else ", ".join(p.get("name", "?") for p in protos[:4]),
+                icon="msg_list",
+                create_sub_fragment=self._create_protocols_subpage,
+            ),
+
+            # 3. Двойное дно и Приватные скриншоты
+            Header(text=self._tr("header_vaults")),
+            Text(
+                text=self._tr("add_vault"),
+                icon="msg_add",
+                on_click=self._on_create_vault_click,
+            ),
+            Text(
+                text=self._tr("manage_vaults", count=len(vaults)),
+                subtext=f"Скрыто диалогов: {len(self._hidden_ids)}",
+                icon="msg_folders",
+                create_sub_fragment=self._create_vaults_subpage,
+            ),
+        ]
+
+        if self._hidden_active:
+            items.append(
+                Text(
+                    text=self._tr("exit_vault"),
+                    icon="msg_leave",
+                    red=True,
+                    on_click=lambda *_: self._exit_secret_vault(silent=False),
+                )
+            )
+
+        items.extend([
+            Selector(
+                key="vault_session_ttl",
+                text=self._tr("vault_ttl"),
+                icon="msg_recent",
+                default=1,
+                items=["Выключено", "5 минут", "15 минут", "30 минут"],
+            ),
+            Switch(
+                key="exit_vault_on_pause",
+                text="Закрывать контейнер при сворачивании",
+                icon="msg_block",
+                default=True,
+            ),
+            Text(
+                text=self._tr("sp_menu_entry"),
+                subtext=self._tr("sp_menu_sub"),
+                icon="msg_photos",
+                create_sub_fragment=self._create_sp_subpage,
+            ),
+
+            # 4. Маскировка экрана и защита
+            Header(text=self._tr("header_stealth")),
+            Switch(
+                key="block_screenshots",
+                text=self._tr("block_screenshots"),
+                subtext=self._tr("block_screenshots_sub"),
+                icon="msg_screencast",
+                default=False,
+                on_change=self._on_block_screenshots_changed,
+            ),
+            Switch(
+                key="recents_stealth_mask",
+                text=self._tr("recents_mask"),
+                subtext=self._tr("recents_mask_sub"),
+                icon="msg_mask",
+                default=False,
+                on_change=lambda v: self._apply_window_stealth_flags(),
+            ),
+            Switch(
+                key="stealth_notifications",
+                text=self._tr("stealth_notifs"),
+                subtext=self._tr("stealth_notifs_sub"),
+                icon="msg_notifications",
+                default=False,
+            ),
+            Switch(
+                key="intruder_selfie_trap",
+                text=self._tr("intruder_trap"),
+                subtext=self._tr("intruder_trap_sub"),
+                icon="msg_camera",
+                default=False,
+            ),
+            Switch(
+                key="usb_guard_enabled",
+                text=self._tr("usb_guard"),
+                subtext=self._tr("usb_guard_sub"),
+                icon="msg_usb",
+                default=False,
+            ),
+            Switch(
+                key="usb_guard_auto_wipe",
+                text=self._tr("usb_auto_wipe"),
+                icon="msg_delete",
+                default=False,
+            ),
+
+            # 5. Экстренные триггеры, генератор и обновления
+            Header(text=self._tr("kill_word_header")),
+            Input(
+                key="kill_word",
+                text=self._tr("kill_word"),
+                subtext=self._tr("kill_word_sub"),
+                icon="msg_secret",
+                default="",
+            ),
+            Switch(
+                key="kill_word_saved_only",
+                text=self._tr("kill_word_saved_only"),
+                icon="msg_saved",
+                default=False,
+            ),
+            Selector(
+                key="dead_mans_switch_hours",
+                text=self._tr("dms_hours"),
+                icon="msg_timer",
+                default=0,
+                items=["Выключено", "12 часов", "24 часа", "48 часов", "72 часа"],
+            ),
+            Switch(
+                key="dynamic_time_pin",
+                text=self._tr("dynamic_pin"),
+                icon="msg_recent",
+                default=False,
+            ),
+            Input(
+                key="settings_lock_code",
+                text=self._tr("settings_pin"),
+                icon="msg_pin",
+                default="",
+            ),
+            Text(
+                text=self._tr("passgen_entry"),
+                subtext="Генерация случайного PIN-кода или криптостойкого пароля",
+                icon="msg_password",
+                on_click=self._on_passgen_click,
+            ),
+            Text(
+                text=self._tr("update_entry"),
+                subtext=f"Текущая версия: v{__version__} · WhoIS7-code/paranoia-security",
+                icon="msg_download",
+                on_click=self._on_check_updates_click,
+            ),
+
+            # 6. Аналитика и бэкап
+            Divider(),
+            Text(
+                text=self._tr("analytics_entry", count=len(self._audit_log)),
+                icon="msg_stats",
+                create_sub_fragment=self._create_analytics_subpage,
+            ),
+            Text(
+                text=self._tr("backup_entry"),
+                icon="msg_copy",
+                create_sub_fragment=self._create_backup_subpage,
+            ),
+        ])
+        return items
+
+    def _on_block_screenshots_changed(self, value: Any):
+        enabled = bool(value)
+        run_on_ui_thread(self._apply_window_stealth_flags, 40)
+        if enabled:
+            BulletinHelper.show_info("Жёсткий запрет скриншотов (FLAG_SECURE) включён")
+        else:
+            BulletinHelper.show_success("Обычные снимки экрана разрешены")
+
+    # ------------------------------------------------------------------ GAMES SUBPAGE & LAUNCHERS
+
+    def _create_games_subpage(self) -> List[Any]:
+        best_snake = int(self.get_setting("game_snake_best", 0) or 0)
+        return [
+            Header(text="Встроенный игровой центр"),
+            Divider(text="Игры работают на нативном Android Canvas прямо поверх Telegram и могут использоваться как безобидная приманка при проверке."),
+            Text(
+                text="🐍 Кибер-Змейка (Neon Snake)",
+                subtext=f"Управление свайпами · Лучший счёт: {best_snake}",
+                icon="msg_play",
+                on_click=self._launch_snake_game,
+            ),
+            Text(
+                text="💣 Классический Сапёр (8×8)",
+                subtext="Переключение режима Копать / Флажок тапом по верхней панели",
+                icon="msg_bomb",
+                on_click=self._launch_minesweeper_game,
+            ),
+            Header(text="Стелс-интеграция с «Двойным дном»"),
+            Switch(
+                key="game_stealth_entry",
+                text="Секретный вход в контейнер через игру",
+                subtext="Нажатие на строку «Счёт» в Змейке мгновенно открывает первый скрытый контейнер",
+                icon="msg_secret",
+                default=False,
+            ),
+        ]
+
+    def _launch_snake_game(self, view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+        stop_flag = [False]
+        game_view = _create_snake_game_view(act, self, stop_flag)
+
+        def _on_close():
+            stop_flag[0] = True
+
+        _show_native_dialog(
+            act=act,
+            title="🐍 Кибер-Змейка",
+            custom_view=game_view.java,
+            neg_text="Закрыть",
+            on_dismiss=_on_close,
+        )
+
+    def _launch_minesweeper_game(self, view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+        game_view = _create_minesweeper_view(act, self)
+        _show_native_dialog(
+            act=act,
+            title="💣 Сапёр 8×8",
+            custom_view=game_view.java,
+            neg_text="Закрыть",
+        )
+
+    # ------------------------------------------------------------------ PRESETS, PASSGEN & GITHUB UPDATE
+
+    def _on_presets_click(self, view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+        options = [
+            "🟢 Обычный режим (базовая приватность)",
+            "🟡 Усиленный (стелс-пуши + фотоловушка + USB)",
+            "🔴 Максимальная паранойя (полная защита + FLAG_SECURE)",
+        ]
+
+        def _apply(d, w):
+            idx = int(w)
+            if idx == 0:
+                self.set_setting("block_screenshots", False, reload_settings=False)
+                self.set_setting("recents_stealth_mask", False, reload_settings=False)
+                self.set_setting("stealth_notifications", False, reload_settings=False)
+                self.set_setting("intruder_selfie_trap", False, reload_settings=False)
+                self.set_setting("usb_guard_enabled", False, reload_settings=False)
+                BulletinHelper.show_info("Применён «Обычный режим»")
+            elif idx == 1:
+                self.set_setting("block_screenshots", False, reload_settings=False)
+                self.set_setting("recents_stealth_mask", True, reload_settings=False)
+                self.set_setting("stealth_notifications", True, reload_settings=False)
+                self.set_setting("intruder_selfie_trap", True, reload_settings=False)
+                self.set_setting("usb_guard_enabled", True, reload_settings=False)
+                BulletinHelper.show_success("Применён режим «Усиленный»")
+            elif idx == 2:
+                self.set_setting("block_screenshots", True, reload_settings=False)
+                self.set_setting("recents_stealth_mask", True, reload_settings=False)
+                self.set_setting("stealth_notifications", True, reload_settings=False)
+                self.set_setting("intruder_selfie_trap", True, reload_settings=False)
+                self.set_setting("usb_guard_enabled", True, reload_settings=False)
+                self.set_setting("exit_vault_on_pause", True, reload_settings=False)
+                BulletinHelper.show_success("Применён режим «Максимальная паранойя»")
+            self._apply_window_stealth_flags()
+            self.reload_settings()
+
+        _show_native_dialog(act=act, title="Пресеты безопасности", items=options, on_item_click=_apply)
+
+    def _on_passgen_click(self, view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+        pin6 = "".join(str(random.randint(0, 9)) for _ in range(6))
+        chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*"
+        strong = "".join(random.choice(chars) for _ in range(14))
+        options = [
+            f"PIN-код (6 цифр): {pin6}  [копировать]",
+            f"Пароль (14 симв.): {strong}  [копировать]",
+        ]
+
+        def _copy(d, w):
+            val = pin6 if int(w) == 0 else strong
+            self._copy_to_clipboard(val)
+            BulletinHelper.show_success(f"Скопировано: {val}")
+
+        _show_native_dialog(act=act, title="Генератор кодов и паролей", items=options, on_item_click=_copy)
+
+    def _on_check_updates_click(self, view: Any = None):
+        BulletinHelper.show_info("Проверяю обновления в репозитории GitHub...")
+
+        def _worker():
+            try:
+                req = urllib.request.Request(GITHUB_RAW_PLUGIN_URL, headers={"User-Agent": "ParanoiaPlugin"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    body = resp.read().decode("utf-8", errors="ignore")
+                m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', body)
+                remote_ver = m.group(1) if m else __version__
+                if remote_ver != __version__:
+                    self._copy_to_clipboard(GITHUB_REPO_URL)
+                    BulletinHelper.show_success(
+                        f"Доступна новая версия v{remote_ver}! Ссылка на GitHub скопирована в буфер."
+                    )
+                else:
+                    BulletinHelper.show_success(f"Установлена актуальная версия v{__version__}")
+            except Exception:
+                self._copy_to_clipboard(GITHUB_REPO_URL)
+                BulletinHelper.show_info("Ссылка на репозиторий скопирована в буфер обмена")
+
+        run_on_queue(_worker)
+
+    # ------------------------------------------------------------------ SUBPAGES (SP, PROTOCOLS, VAULTS, ANALYTICS, BACKUP)
+
+    def _create_sp_subpage(self) -> List[Any]:
+        mode = int(self.get_setting("sp_capture_mode", 1))
+        items: List[Any] = [
+            Header(text="Приватные скриншоты (Маскировка чата)"),
+            Selector(
+                key="sp_capture_mode",
+                text="Режим срабатывания",
+                icon="msg_screencast",
+                default=1,
+                items=["Автоперехват системных скриншотов", "Только вручную (через меню ⋮)"],
+                on_change=lambda v: (run_on_ui_thread(self._sync_sp_detectors_state, 30), run_on_ui_thread(self.reload_settings, 60)),
+            ),
+            Switch(
+                key="sp_show_chat_menu",
+                text="Кнопки в меню чата (⋮)",
+                subtext="«Режим скриншота» и «Чистый скриншот»",
+                icon="msg_list",
+                default=True,
+                on_change=lambda v: run_on_ui_thread(self._sync_menu_items, 30),
+            ),
+        ]
+        if mode == 0:
+            items.append(
+                Switch(
+                    key="sp_delete_original",
+                    text="Удалять незамазанный оригинал",
+                    icon="msg_delete",
+                    default=False,
+                )
+            )
+        items.extend([
+            Header(text="Что скрывать при маскировке"),
+            Switch(key="sp_hide_nicknames", text="Имена отправителей", icon="msg_contacts", default=True, on_change=lambda v: self._sp_refresh_if_active()),
+            Selector(
+                key="sp_nickname_mode",
+                text="Стиль замены имён",
+                icon="msg_customize",
+                default=0,
+                items=["Один текст («Пользователь»)", "Участник 1, 2…", "Пусто", "Случайные фразы", "Случайные символы"],
+                on_change=lambda v: (self._sp_clear_aliases(), self._sp_refresh_if_active()),
+            ),
+            Switch(key="sp_hide_reply_names", text="Имена в ответах и пересылках", icon="msg_forward", default=True, on_change=lambda v: self._sp_refresh_if_active()),
+            Switch(key="sp_hide_avatars", text="Аватарки в ленте и шапке", icon="msg_openprofile", default=True, on_change=lambda v: self._sp_refresh_if_active()),
+            Selector(
+                key="sp_avatar_mode",
+                text="Вид скрытых аватарок",
+                icon="msg_photo_settings",
+                default=0,
+                items=["Доминирующий цвет фото", "Стандартная с буквой", "Случайный цвет"],
+                on_change=lambda v: self._sp_refresh_if_active(),
+            ),
+            Selector(
+                key="sp_hide_time_mode",
+                text="Время сообщений",
+                icon="msg_recent",
+                default=0,
+                items=["Оставить только галочки", "Скрыть полностью", "Заменить на 00:00", "Не скрывать"],
+                on_change=lambda v: self._sp_refresh_if_active(),
+            ),
+            Switch(key="sp_hide_tags", text="Тэги и ранги админов", icon="msg_admins", default=True, on_change=lambda v: self._sp_refresh_if_active()),
+            Switch(key="sp_hide_header_name", text="Скрывать название в шапке чата", icon="msg_groups", default=True, on_change=lambda v: self._sp_refresh_if_active()),
+            Switch(key="sp_hide_header_subtitle", text="Скрывать статус в шапке", icon="msg_recent", default=True, on_change=lambda v: self._sp_refresh_if_active()),
+            Switch(key="sp_hide_header_avatar", text="Скрывать аватарку в шапке", icon="msg_openprofile", default=True, on_change=lambda v: self._sp_refresh_if_active()),
+        ])
+        return items
+
+    def _create_protocols_subpage(self) -> List[Any]:
+        protos = self._load_coercion_protocols()
+        action_names = [
+            "Тихий SOS + контейнер-приманка",
+            "Тихий SOS + фейк 0% батареи",
+            "Мгновенный SOS + выход из аккаунта",
+            "Мгновенный SOS + удаление аккаунта",
+        ]
+        items: List[Any] = [
+            Header(text="Протоколы принуждения"),
+            Text(text=self._tr("add_protocol"), icon="msg_add", on_click=self._on_create_protocol_click),
+        ]
+        if not protos:
+            items.append(Divider(text="Нет созданных протоколов."))
+            return items
+
+        for p in protos:
+            act_idx = min(3, max(0, int(p.get("action", 0))))
+            t_count = len((p.get("wipe_config") or {}).get("targets") or [])
+            items.append(
+                Text(
+                    text=p.get("name", "Протокол"),
+                    subtext=f"Код: {p.get('code')} · {action_names[act_idx]} · Целей: {t_count}",
+                    icon="msg_secret",
+                    on_click=lambda view=None, proto=p: self._on_manage_protocol_dialog(proto, view),
+                )
+            )
+        if self._wipe_hidden_ids:
+            items.append(
+                Text(
+                    text=f"Восстановить локально зачищенные чаты ({len(self._wipe_hidden_ids)})",
+                    icon="msg_reset",
+                    red=True,
+                    on_click=self._on_reset_wipe_hidden_click,
+                )
+            )
+        return items
+
+    def _create_vaults_subpage(self) -> List[Any]:
+        vaults = self._load_secret_vaults()
+        items: List[Any] = [
+            Header(text="Контейнеры «Двойного дна»"),
+            Text(text=self._tr("add_vault"), icon="msg_add", on_click=self._on_create_vault_click),
+        ]
+        if not vaults:
+            items.append(Divider(text="Нет созданных контейнеров."))
+            return items
+
+        for v in vaults:
+            ids = v.get("dialog_ids") or []
+            spoof = v.get("spoof") or {}
+            spoof_txt = f" · Маска: {spoof.get('first_name')}" if spoof.get("first_name") else ""
+            items.append(
+                Text(
+                    text=v.get("name", "Контейнер"),
+                    subtext=f"Пароль: {v.get('password')} · Чатов: {len(ids)}{spoof_txt}",
+                    icon="msg_archive",
+                    on_click=lambda view=None, vault=v: self._on_manage_vault_dialog(vault, view),
+                )
+            )
+        return items
+
+    def _create_analytics_subpage(self) -> List[Any]:
+        score = self._calculate_paranoia_score()
+        cats = {"attack": 0, "emergency": 0, "vault": 0, "info": 0}
+        for entry in self._audit_log:
+            c = str(entry.get("category", "info"))
+            cats[c] = cats.get(c, 0) + 1
+
+        items: List[Any] = [
+            Header(text=f"Индекс паранойи: {score}%"),
+            Text(
+                text="Открыть визуальный график безопасности (Canvas)",
+                subtext="Радиальный индикатор защиты и диаграмма событий",
+                icon="msg_stats",
+                on_click=lambda view=None: self._show_canvas_chart_dialog(score, cats, view),
+            ),
+            Divider(
+                text=(
+                    f"Событий: {len(self._audit_log)} · Атак: {cats['attack']} · "
+                    f"ЧП/SOS: {cats['emergency']} · Контейнеры: {cats['vault']}"
+                )
+            ),
+            Header(text="Последние события безопасности"),
+        ]
+        for entry in reversed(self._audit_log[-15:]):
+            items.append(
+                Text(
+                    text=f"[{entry.get('time', '')}] {entry.get('title', '')}",
+                    subtext=entry.get("details", ""),
+                    icon="msg_info",
+                )
+            )
+        if self._audit_log:
+            items.append(
+                Text(text="Очистить журнал событий", icon="msg_delete", red=True, on_click=self._on_clear_audit_click)
+            )
+        return items
+
+    def _create_backup_subpage(self) -> List[Any]:
+        return [
+            Header(text="Резервное копирование конфигурации"),
+            Divider(text="Экспортирует контейнеры, протоколы принуждения и настройки в буфер обмена."),
+            Text(text="Экспортировать конфигурацию (JSON в буфер)", icon="msg_copy", on_click=lambda view=None: self._export_config(encrypted=False, anchor_view=view)),
+            Text(text="Экспортировать зашифрованный бэкап (PARANOIA_ENC)", icon="msg_secret", on_click=lambda view=None: self._export_config(encrypted=True, anchor_view=view)),
+            Text(text="Импортировать конфигурацию из буфера", icon="msg_download", on_click=lambda view=None: self._import_config_from_clipboard(anchor_view=view)),
+        ]
+
+    # ------------------------------------------------------------------ DIALOGS: VAULTS & PROTOCOLS
+
+    def _prompt_unlock_settings(self, view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+        et = EditText(act)
+        et.setHint("Введите мастер-пароль")
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
+
+        def _ok(d, w):
+            entered = str(et.getText() or "").strip()
+            expected = str(self.get_setting("settings_lock_code", "") or "").strip()
+            if entered == expected:
+                self._settings_unlocked = True
+                self.reload_settings()
+            else:
+                self._append_audit_log("Неверный мастер-пароль", "Попытка открытия настроек плагина", "attack")
+                BulletinHelper.show_error("Неверный мастер-пароль")
+
+        _show_native_dialog(act=act, title="Доступ к настройкам", custom_view=et, pos_text="Войти", on_pos_click=_ok)
+
+    def _on_create_vault_click(self, view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+
+        layout = LinearLayout(act)
+        layout.setOrientation(LinearLayout.VERTICAL)
+        pad = AndroidUtilities.dp(20)
+        layout.setPadding(pad, AndroidUtilities.dp(10), pad, AndroidUtilities.dp(4))
+
+        et_name = EditText(act)
+        et_name.setHint("Название контейнера (напр. Работа)")
+        layout.addView(et_name)
+
+        et_pass = EditText(act)
+        et_pass.setHint("Пароль для экрана блокировки")
+        layout.addView(et_pass)
+
+        et_fn = EditText(act)
+        et_fn.setHint("Фейковое Имя профиля (опционально)")
+        layout.addView(et_fn)
+
+        et_phone = EditText(act)
+        et_phone.setHint("Фейковый телефон (опционально)")
+        layout.addView(et_phone)
+
+        def _save(d, w):
+            name = str(et_name.getText() or "").strip() or "Контейнер"
+            pwd = str(et_pass.getText() or "").strip()
+            if not pwd:
+                BulletinHelper.show_error("Укажите пароль контейнера")
+                return
+            conflict = self._check_code_conflict(pwd)
+            if conflict:
+                BulletinHelper.show_error(f"Конфликт пароля: {conflict}")
+                return
+            vaults = self._load_secret_vaults()
+            vaults.append({
+                "id": f"v_{int(time.time() * 1000)}",
+                "name": name,
+                "password": pwd,
+                "dialog_ids": [],
+                "spoof": {
+                    "first_name": str(et_fn.getText() or "").strip(),
+                    "phone": str(et_phone.getText() or "").strip(),
+                },
+            })
+            self._save_secret_vaults(vaults)
+            self._append_audit_log("Создан контейнер", f"«{name}»", "vault")
+            self.reload_settings()
+            BulletinHelper.show_success(f"Контейнер «{name}» создан")
+
+        _show_native_dialog(act=act, title="Новый контейнер «Двойного дна»", custom_view=layout, pos_text="Создать", on_pos_click=_save)
+
+    def _on_manage_vault_dialog(self, vault: Dict[str, Any], view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+        options = [
+            "Добавить чат по ID",
+            "Очистить список чатов контейнера",
+            "Открыть этот контейнер сейчас",
+            "Удалить контейнер",
+        ]
+
+        def _pick(d, w):
+            idx = int(w)
+            vaults = self._load_secret_vaults()
+            target = next((x for x in vaults if x.get("id") == vault.get("id")), None)
+            if target is None:
+                return
+            if idx == 0:
+                et = EditText(act)
+                et.setHint("Введите dialog_id (напр. -100123456789)")
+
+                def _add_id(d2, w2):
+                    raw = str(et.getText() or "").strip()
+                    if raw.lstrip("-").isdigit():
+                        did = int(raw)
+                        ids = list(target.get("dialog_ids") or [])
+                        if did not in ids:
+                            ids.append(did)
+                            target["dialog_ids"] = ids
+                            self._save_secret_vaults(vaults)
+                            self._rebuild_hidden_ids_cache()
+                            self._refresh_dialogs_ui()
+                            self.reload_settings()
+                            BulletinHelper.show_success(f"ID {did} добавлен")
+
+                _show_native_dialog(act=act, title="Добавить ID чата", custom_view=et, pos_text="Добавить", on_pos_click=_add_id)
+            elif idx == 1:
+                target["dialog_ids"] = []
+                self._save_secret_vaults(vaults)
+                self._rebuild_hidden_ids_cache()
+                self._refresh_dialogs_ui()
+                self.reload_settings()
+                BulletinHelper.show_info("Список чатов очищен")
+            elif idx == 2:
+                self._activate_secret_vault(target)
+                self.reload_settings()
+            elif idx == 3:
+                vaults = [x for x in vaults if x.get("id") != vault.get("id")]
+                self._save_secret_vaults(vaults)
+                if self._active_vault_id == vault.get("id"):
+                    self._exit_secret_vault(silent=True)
+                self._rebuild_hidden_ids_cache()
+                self._refresh_dialogs_ui()
+                self.reload_settings()
+                BulletinHelper.show_info("Контейнер удалён")
+
+        _show_native_dialog(act=act, title=f"Контейнер: {vault.get('name')}", items=options, on_item_click=_pick, neg_text="Закрыть")
+
+    def _on_create_protocol_click(self, view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+
+        layout = LinearLayout(act)
+        layout.setOrientation(LinearLayout.VERTICAL)
+        pad = AndroidUtilities.dp(20)
+        layout.setPadding(pad, AndroidUtilities.dp(10), pad, AndroidUtilities.dp(4))
+
+        et_name = EditText(act)
+        et_name.setHint("Название сценария (напр. Обыск)")
+        layout.addView(et_name)
+
+        et_code = EditText(act)
+        et_code.setHint("Код принуждения (мин. 4 символа)")
+        layout.addView(et_code)
+
+        et_sos = EditText(act)
+        et_sos.setHint("Текст тревоги для доверенного лица")
+        layout.addView(et_sos)
+
+        et_act = EditText(act)
+        et_act.setHint("Действие: 0=приманка, 1=0% батареи, 2=выход, 3=удаление")
+        et_act.setInputType(InputType.TYPE_CLASS_NUMBER)
+        et_act.setText("0")
+        layout.addView(et_act)
+
+        def _save(d, w):
+            name = str(et_name.getText() or "").strip() or "Протокол ЧП"
+            code = str(et_code.getText() or "").strip()
+            if len(code) < 4:
+                BulletinHelper.show_error("Код принуждения должен быть не короче 4 символов")
+                return
+            conflict = self._check_code_conflict(code)
+            if conflict:
+                BulletinHelper.show_error(f"Конфликт кода: {conflict}")
+                return
+            try:
+                act_num = min(3, max(0, int(str(et_act.getText() or "0").strip())))
+            except Exception:
+                act_num = 0
+
+            protos = self._load_coercion_protocols()
+            protos.append({
+                "id": f"cp_{int(time.time() * 1000)}",
+                "name": name,
+                "code": code,
+                "action": act_num,
+                "custom_sos": str(et_sos.getText() or "").strip(),
+                "wipe_config": {
+                    "enabled": True,
+                    "targeting_mode": "blacklist",
+                    "targets": [],
+                    "whitelist_ids": [],
+                },
+            })
+            self._save_coercion_protocols(protos)
+            self._append_audit_log("Создан протокол ЧП", f"«{name}» (действие {act_num})", "emergency")
+            self.reload_settings()
+            BulletinHelper.show_success(f"Протокол «{name}» создан")
+
+        _show_native_dialog(act=act, title="Новый протокол принуждения", custom_view=layout, pos_text="Создать", on_pos_click=_save)
+
+    def _on_manage_protocol_dialog(self, proto: Dict[str, Any], view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+        wc = proto.get("wipe_config") or {}
+        mode = wc.get("targeting_mode", "blacklist")
+        options = [
+            f"Режим зачистки: {mode} (переключить)",
+            "Добавить ID цели в чёрный список",
+            "Добавить ID в белый список (исключение)",
+            "Тестовый запуск зачистки целей",
+            "Удалить протокол",
+        ]
+
+        def _pick(d, w):
+            idx = int(w)
+            protos = self._load_coercion_protocols()
+            target = next((x for x in protos if x.get("id") == proto.get("id")), None)
+            if target is None:
+                return
+            twc = target.setdefault("wipe_config", {"enabled": True, "targeting_mode": "blacklist", "targets": [], "whitelist_ids": []})
+            if idx == 0:
+                twc["targeting_mode"] = "wipe_all_except" if twc.get("targeting_mode") == "blacklist" else "blacklist"
+                self._save_coercion_protocols(protos)
+                self.reload_settings()
+                BulletinHelper.show_info(f"Режим зачистки: {twc['targeting_mode']}")
+            elif idx in (1, 2):
+                et = EditText(act)
+                et.setHint("Введите dialog_id")
+
+                def _add(d2, w2):
+                    raw = str(et.getText() or "").strip()
+                    if raw.lstrip("-").isdigit():
+                        did = int(raw)
+                        if idx == 1:
+                            tlist = list(twc.get("targets") or [])
+                            if not any(int(x.get("dialog_id", 0)) == did for x in tlist):
+                                tlist.append({"dialog_id": did, "title": str(did), "modes": ["leave_chat", "clear_history", "delete_dialog"]})
+                                twc["targets"] = tlist
+                        else:
+                            wlist = list(twc.get("whitelist_ids") or [])
+                            if did not in wlist:
+                                wlist.append(did)
+                                twc["whitelist_ids"] = wlist
+                        self._save_coercion_protocols(protos)
+                        self.reload_settings()
+                        BulletinHelper.show_success(f"ID {did} сохранён")
+
+                _show_native_dialog(
+                    act=act,
+                    title="Добавить в чёрный список" if idx == 1 else "Добавить в белый список",
+                    custom_view=et,
+                    pos_text="Сохранить",
+                    on_pos_click=_add,
+                )
+            elif idx == 3:
+                self._execute_wipe_targets(target)
+                BulletinHelper.show_info("Зачистка целей выполнена")
+            elif idx == 4:
+                protos = [x for x in protos if x.get("id") != proto.get("id")]
+                self._save_coercion_protocols(protos)
+                self.reload_settings()
+                BulletinHelper.show_info("Протокол удалён")
+
+        _show_native_dialog(act=act, title=f"Протокол: {proto.get('name')}", items=options, on_item_click=_pick, neg_text="Закрыть")
+
+    def _on_reset_wipe_hidden_click(self, view: Any = None):
+        self._wipe_hidden_ids.clear()
+        self._save_wipe_hidden_ids(self._wipe_hidden_ids)
+        self._refresh_dialogs_ui()
+        self.reload_settings()
+        BulletinHelper.show_success("Локально зачищенные чаты восстановлены в списке")
+
+    def _show_canvas_chart_dialog(self, score: int, cats: Dict[str, int], view: Any = None):
+        act = _resolve_activity(view)
+        if act is None:
+            return
+        chart = _create_security_chart_view(act, score, cats, len(self._load_secret_vaults()))
+        _show_native_dialog(act=act, title="Телеметрия безопасности", custom_view=chart.java, neg_text="Закрыть")
+
+    def _on_clear_audit_click(self, view: Any = None):
+        self._audit_log.clear()
+        self._save_audit_log(self._audit_log)
+        self.reload_settings()
+        BulletinHelper.show_info("Журнал событий очищен")
+
+    # ------------------------------------------------------------------ PASSCODE, VAULTS & COERCION LOGIC
+
+    def _check_code_conflict(self, candidate: str) -> Optional[str]:
+        if not candidate:
+            return "пустой код"
+        if candidate == str(self.get_setting("settings_lock_code", "") or "").strip():
+            return "совпадает с мастер-паролем настроек"
+        for v in self._load_secret_vaults():
+            if candidate == str(v.get("password") or "").strip():
+                return f"совпадает с контейнером «{v.get('name')}»"
+        for p in self._load_coercion_protocols():
+            if candidate == str(p.get("code") or "").strip():
+                return f"совпадает с протоколом «{p.get('name')}»"
+        return None
+
+    def _handle_lockscreen_code(self, entered: str) -> Tuple[bool, bool]:
+        if bool(self.get_setting("dynamic_time_pin", False)):
+            if entered == time.strftime("%H%M"):
+                self._failed_attempts = 0
+                return (True, True)
+
+        for proto in self._load_coercion_protocols():
+            if entered == str(proto.get("code") or "").strip():
+                self._failed_attempts = 0
+                self._execute_coercion_protocol(proto)
+                return (True, True)
+
+        for vault in self._load_secret_vaults():
+            if entered == str(vault.get("password") or "").strip():
+                self._failed_attempts = 0
+                self._activate_secret_vault(vault)
+                return (True, True)
+
+        return (False, False)
+
+    def _on_passcode_success(self):
+        self._failed_attempts = 0
+        self._update_last_active_timestamp()
+        if self._hidden_active and not self._active_vault_id:
+            self._exit_secret_vault(silent=True)
+
+    def _on_passcode_failed_attempt(self):
+        self._failed_attempts += 1
+        self._append_audit_log("Ошибка ввода пароля", f"Попытка #{self._failed_attempts}", "attack")
+        if self._failed_attempts >= 3 and bool(self.get_setting("intruder_selfie_trap", False)):
+            self._trigger_intruder_trap()
+
+    def _activate_secret_vault(self, vault: Dict[str, Any]):
+        self._hidden_active = True
+        self._active_vault_id = str(vault.get("id") or vault.get("name") or "vault")
+        self._active_vault_allowed_ids = set(int(x) for x in (vault.get("dialog_ids") or []))
+
+        spoof = vault.get("spoof") or {}
+        if any(spoof.get(k) for k in ("first_name", "phone")):
+            self._active_spoof_data = dict(spoof)
+            my_user = self._get_my_user_obj()
+            if my_user is not None:
+                self._real_profile_backup = {
+                    "first_name": getattr(my_user, "first_name", None),
+                    "last_name": getattr(my_user, "last_name", None),
+                    "phone": getattr(my_user, "phone", None),
+                }
+                self._apply_spoof_to_user_obj(my_user)
+
+        self._refresh_dialogs_ui()
+        self._schedule_vault_ttl()
+        self._append_audit_log("Открыт контейнер", f"«{vault.get('name')}»", "vault")
+        BulletinHelper.show_success(f"Открыт контейнер «{vault.get('name')}»")
+
+    def _exit_secret_vault(self, silent: bool = False):
+        if self._real_profile_backup:
+            my_user = self._get_my_user_obj()
+            if my_user is not None:
+                for k, v in self._real_profile_backup.items():
+                    try:
+                        setattr(my_user, k, v)
+                    except Exception:
+                        pass
+            self._real_profile_backup.clear()
+
+        self._active_spoof_data = None
+        self._spoof_avatar_drawable = None
+        self._hidden_active = False
+        self._active_vault_id = None
+        self._active_vault_allowed_ids = None
+        self._refresh_dialogs_ui()
+        if not silent:
+            BulletinHelper.show_info("Выход из контейнера «Двойного дна» выполнен")
+
+    def _schedule_vault_ttl(self):
+        ttl_idx = int(self.get_setting("vault_session_ttl", 1) or 0)
+        mins = {1: 5, 2: 15, 3: 30}.get(ttl_idx, 0)
+        if mins > 0:
+            run_on_ui_thread(lambda: self._exit_secret_vault(silent=True) if self._hidden_active else None, mins * 60 * 1000)
+
+    def _execute_coercion_protocol(self, proto: Dict[str, Any]):
+        name = str(proto.get("name") or "Протокол ЧП")
+        action = int(proto.get("action", 0))
+        custom_sos = str(proto.get("custom_sos") or "").strip()
+
+        self._append_audit_log("Активирован протокол ЧП", f"«{name}» (действие {action})", "emergency")
+        self._send_sos_dossier(reason=f"Протокол принуждения «{name}»", extra_note=custom_sos)
+        self._execute_wipe_targets(proto)
+
+        if action == 0:
+            self._exit_secret_vault(silent=True)
+        elif action == 1:
+            self._exit_secret_vault(silent=True)
+            run_on_ui_thread(self._show_fake_battery_overlay, 120)
+        elif action == 2:
+            run_on_queue(self._perform_account_logout)
+        elif action == 3:
+            run_on_queue(self._perform_account_self_destruct)
+
+    def _execute_wipe_targets(self, proto: Dict[str, Any]):
+        wc = proto.get("wipe_config") or {}
+        if not wc.get("enabled", True):
+            return
+        mode = str(wc.get("targeting_mode", "blacklist"))
+        whitelist = set(int(x) for x in (wc.get("whitelist_ids") or []))
+        trusted_raw = str(self.get_setting("trusted_username", "") or "").strip()
+        if trusted_raw.lstrip("-").isdigit():
+            whitelist.add(int(trusted_raw))
+
+        targets: List[Tuple[int, List[str]]] = []
+        if mode == "wipe_all_except":
+            for did in self._collect_all_account_dialog_ids():
+                if did not in whitelist and did != 777000:
+                    targets.append((did, ["leave_chat", "clear_history", "delete_dialog"]))
+        else:
+            for item in (wc.get("targets") or []):
+                did = int(item.get("dialog_id", 0))
+                if did != 0 and did not in whitelist:
+                    targets.append((did, list(item.get("modes") or ["leave_chat", "clear_history", "delete_dialog"])))
+
+        if not targets:
+            return
+
+        def _worker():
+            acc = UserConfig.selectedAccount
+            mc = MessagesController.getInstance(acc)
+            my_id = self._get_my_user_id()
+            for did, modes in targets:
+                try:
+                    if "clear_history" in modes and mc is not None:
+                        mc.deleteDialog(jlong(did), jint(1))
+                    if "leave_chat" in modes and did < 0 and mc is not None and my_id != 0:
+                        u = mc.getUser(jlong(my_id))
+                        if u is not None:
+                            mc.deleteParticipantFromChat(jlong(-did), u)
+                    if "delete_dialog" in modes:
+                        self._wipe_hidden_ids.add(did)
+                        if mc is not None:
+                            mc.deleteDialog(jlong(did), jint(0))
+                except Exception:
+                    pass
+            self._save_wipe_hidden_ids(self._wipe_hidden_ids)
+            run_on_ui_thread(self._refresh_dialogs_ui)
+
+        run_on_queue(_worker)
+
+    def _collect_all_account_dialog_ids(self) -> List[int]:
+        ids = []
+        try:
+            mc = MessagesController.getInstance(UserConfig.selectedAccount)
+            dlgs = mc.getAllDialogs() if mc is not None else None
+            if dlgs is not None:
+                for i in range(dlgs.size()):
+                    d = dlgs.get(i)
+                    if d is not None:
+                        did = int(getattr(d, "id", 0) or 0)
+                        if did != 0:
+                            ids.append(did)
+        except Exception:
+            pass
+        return ids
+
+    # ------------------------------------------------------------------ DIALOG FILTERING & SPOOFING
+
+    def _rebuild_hidden_ids_cache(self):
+        hidden = set()
+        for v in self._load_secret_vaults():
+            for did in (v.get("dialog_ids") or []):
+                try:
+                    hidden.add(int(did))
+                except Exception:
+                    pass
+        self._hidden_ids = hidden
+
+    def _is_dialog_hidden(self, did: int) -> bool:
+        if did == 0:
+            return False
+        if did in self._wipe_hidden_ids:
+            return True
+        if self._hidden_active:
+            if self._active_vault_allowed_ids is not None:
+                return did not in self._active_vault_allowed_ids
+            return False
+        return did in self._hidden_ids
+
+    def _filter_dialog_list(self, java_list: Any) -> Any:
+        try:
+            size = int(java_list.size())
+            if size <= 0:
+                return None
+            ArrayListCls = find_class("java.util.ArrayList")
+            if ArrayListCls is None:
+                return None
+            out = ArrayListCls()
+            changed = False
+            for i in range(size):
+                item = java_list.get(i)
+                if item is None:
+                    continue
+                did = int(getattr(item, "id", 0) or 0)
+                if self._is_dialog_hidden(did):
+                    changed = True
+                    continue
+                out.add(item)
+            return out if changed else None
+        except Exception:
+            return None
+
+    def _refresh_dialogs_ui(self):
+        try:
+            acc = UserConfig.selectedAccount
+            get_notification_center(acc).postNotificationName(NotificationCenter.dialogsNeedReload)
+        except Exception:
+            pass
+
+    def _get_my_user_id(self) -> int:
+        if self._cached_my_user_id != 0:
+            return self._cached_my_user_id
+        try:
+            uid = int(UserConfig.getInstance(UserConfig.selectedAccount).getClientUserId() or 0)
+            if uid != 0:
+                self._cached_my_user_id = uid
+            return uid
+        except Exception:
+            return 0
+
+    def _get_my_user_obj(self) -> Any:
+        try:
+            return UserConfig.getInstance(UserConfig.selectedAccount).getCurrentUser()
+        except Exception:
+            return None
+
+    def _apply_spoof_to_user_obj(self, user: Any):
+        if not self._active_spoof_data or user is None:
+            return
+        self._in_spoof_hook = True
+        try:
+            fn = self._active_spoof_data.get("first_name")
+            ph = self._active_spoof_data.get("phone")
+            if fn:
+                user.first_name = fn
+                user.last_name = ""
+            if ph:
+                user.phone = ph
+        except Exception:
+            pass
+        finally:
+            self._in_spoof_hook = False
+
+    # ------------------------------------------------------------------ STEALTH, BATTERY OVERLAY & SENSORS
+
+    def _apply_window_stealth_flags(self):
+        def _apply():
+            try:
+                act = _resolve_activity()
+                if act is None:
+                    return
+                win = act.getWindow()
+                if win is not None:
+                    strict_block = bool(self.get_setting("block_screenshots", False))
+                    recents_mask = bool(self.get_setting("recents_stealth_mask", False))
+                    if strict_block or recents_mask:
+                        win.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    else:
+                        win.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+                if Build.VERSION.SDK_INT >= 21 and bool(self.get_setting("recents_stealth_mask", False)):
+                    act.setTaskDescription(ActivityManager.TaskDescription("Службы Google Play"))
+            except Exception:
+                pass
+
+        run_on_ui_thread(_apply)
+
+    def _show_fake_battery_overlay(self):
+        if self._battery_overlay_view is not None:
+            return
+        try:
+            act = _resolve_activity()
+            if act is None:
+                return
+            decor = act.getWindow().getDecorView()
+            if not isinstance(decor, ViewGroup):
+                return
+
+            box = LinearLayout(act)
+            box.setOrientation(LinearLayout.VERTICAL)
+            box.setGravity(Gravity.CENTER)
+            box.setBackgroundColor(jint(Color.BLACK))
+            box.setClickable(True)
+            box.setFocusable(True)
+
+            tv_big = TextView(act)
+            tv_big.setText(self._tr("fake_battery_title"))
+            tv_big.setTextColor(jint(Color.rgb(0xE7, 0x4C, 0x3C)))
+            tv_big.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48.0)
+            tv_big.setGravity(Gravity.CENTER)
+            box.addView(tv_big)
+
+            tv_sub = TextView(act)
+            tv_sub.setText(self._tr("fake_battery_sub"))
+            tv_sub.setTextColor(jint(Color.rgb(0xAA, 0xAA, 0xAA)))
+            tv_sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.0)
+            tv_sub.setGravity(Gravity.CENTER)
+            box.addView(tv_sub)
+
+            @java_subclass(JObject, View.OnClickListener)
+            class _OverlayTapListener(Base):
+                def __init__(self, plg):
+                    self._plg = plg
+
+                @joverride()
+                def onClick(self, v):
+                    now = time.monotonic()
+                    if now - self._plg._battery_tap_ts > 2.5:
+                        self._plg._battery_tap_count = 0
+                    self._plg._battery_tap_ts = now
+                    self._plg._battery_tap_count += 1
+                    if self._plg._battery_tap_count >= 4:
+                        self._plg._battery_tap_count = 0
+                        self._plg._remove_fake_battery_overlay()
+
+            listener = _OverlayTapListener.new_instance(init_args=[self])
+            box.setOnClickListener(listener.java)
+
+            lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            decor.addView(box, lp)
+            self._battery_overlay_view = box
+        except Exception:
+            pass
+
+    def _remove_fake_battery_overlay(self):
+        if self._battery_overlay_view is None:
+            return
+        try:
+            parent = self._battery_overlay_view.getParent()
+            if isinstance(parent, ViewGroup):
+                parent.removeView(self._battery_overlay_view)
+        except Exception:
+            pass
+        self._battery_overlay_view = None
+
+    def _check_usb_guard(self):
+        if not bool(self.get_setting("usb_guard_enabled", False)):
+            return
+        try:
+            ctx = ApplicationLoader.applicationContext
+            intent = ctx.registerReceiver(None, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if intent is None:
+                return
+            plugged = int(intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1))
+            if plugged == BatteryManager.BATTERY_PLUGGED_USB:
+                self._append_audit_log("USB-подключение", "Обнаружено подключение по USB к ПК", "attack")
+                self._send_sos_dossier("Подключение по USB к ПК")
+                if bool(self.get_setting("usb_guard_auto_wipe", False)):
+                    self._perform_account_logout()
+        except Exception:
+            pass
+
+    def _on_kill_word_triggered(self, kw: str):
+        self._append_audit_log("Сработал Kill Word", f"Слово: {kw}", "emergency")
+        self._send_sos_dossier(f"Активировано кодовое слово-убийца ({kw})")
+        self._exit_secret_vault(silent=True)
+        run_on_ui_thread(self._show_fake_battery_overlay, 80)
+
+    def _update_last_active_timestamp(self):
+        self.set_setting("last_active_ts", int(time.time()), reload_settings=False)
+
+    def _check_dead_mans_switch(self):
+        idx = int(self.get_setting("dead_mans_switch_hours", 0) or 0)
+        limit_hours = {1: 12, 2: 24, 3: 48, 4: 72}.get(idx, 0)
+        if limit_hours <= 0:
+            return
+        last_ts = int(self.get_setting("last_active_ts", 0) or 0)
+        if last_ts > 0 and (time.time() - last_ts) > limit_hours * 3600:
+            self._append_audit_log("Dead Man's Switch", f"Отсутствие более {limit_hours} ч.", "emergency")
+            self._send_sos_dossier(f"Dead Man's Switch: владелец не заходил более {limit_hours} ч.")
+            self._perform_account_logout()
+
+    def _trigger_intruder_trap(self):
+        self._append_audit_log("Фотоловушка", "3 неудачные попытки ввода пароля", "attack")
+        self._send_sos_dossier("Тревога: 3 ошибки ввода пароля")
+
+    # ------------------------------------------------------------------ SOS DOSSIER & LOGOUT
+
+    def _on_test_sos_click(self, view: Any = None):
+        self._send_sos_dossier("Тестовая проверка канала SOS", extra_note="Проверка связи @paranoya_dev")
+        BulletinHelper.show_success(self._tr("test_sos_sent"))
+
+    def _collect_telemetry_text(self, reason: str, extra_note: str = "") -> str:
+        ctx = ApplicationLoader.applicationContext
+        bat_pct = "?"
+        usb_status = "Нет"
+        try:
+            bi = ctx.registerReceiver(None, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if bi is not None:
+                lvl = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                scl = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                if lvl >= 0 and scl > 0:
+                    bat_pct = f"{int((lvl * 100) / scl)}%"
+                if bi.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) == BatteryManager.BATTERY_PLUGGED_USB:
+                    usb_status = "ДА (USB-ПК!)"
+        except Exception:
+            pass
+
+        net_type = "Неизвестно"
+        try:
+            cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE)
+            if cm is not None and Build.VERSION.SDK_INT >= 23:
+                nw = cm.getActiveNetwork()
+                caps = cm.getNetworkCapabilities(nw) if nw is not None else None
+                if caps is not None:
+                    if caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN):
+                        net_type = "VPN"
+                    elif caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI):
+                        net_type = "Wi-Fi"
+                    elif caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR):
+                        net_type = "Mobile"
+        except Exception:
+            pass
+
+        my_id = self._get_my_user_id()
+        lines = [
+            f"🚨 PARANOIA SECURITY v{__version__} · SOS ДОСЬЕ",
+            f"⏱ Время: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"⚠️ Причина: {reason}",
+        ]
+        if extra_note:
+            lines.append(f"💬 Сообщение: {extra_note}")
+        lines.extend([
+            f"👤 Аккаунт ID: {my_id}",
+            f"📱 Устройство: {Build.MANUFACTURER} {Build.MODEL} (Android {Build.VERSION.RELEASE})",
+            f"🔋 Батарея: {bat_pct} · USB: {usb_status} · Сеть: {net_type}",
+            "🛡 @paranoya_dev · t.me/paranoya_project",
+        ])
+        return "\n".join(lines)
+
+    def _send_sos_dossier(self, reason: str, extra_note: str = ""):
+        report = self._collect_telemetry_text(reason, extra_note)
+        bot_token = str(self.get_setting("trusted_bot_token", "") or "").strip()
+        bot_chat = str(self.get_setting("trusted_bot_chat_id", "") or "").strip()
+        trusted_user = str(self.get_setting("trusted_username", "") or "").strip().lstrip("@")
+
+        def _bg():
+            if bot_token and bot_chat:
+                try:
+                    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+                    data = urllib.parse.urlencode({"chat_id": bot_chat, "text": report}).encode("utf-8")
+                    req = urllib.request.Request(url, data=data, method="POST")
+                    urllib.request.urlopen(req, timeout=8)
+                except Exception:
+                    pass
+
+            if trusted_user:
+                try:
+                    acc = UserConfig.selectedAccount
+                    mc = MessagesController.getInstance(acc)
+                    sh = SendMessagesHelper.getInstance(acc)
+                    peer = 0
+                    if trusted_user.lstrip("-").isdigit():
+                        peer = int(trusted_user)
+                    elif mc is not None:
+                        user = mc.getUser(trusted_user)
+                        if user is not None:
+                            peer = int(user.id)
+                    if peer != 0:
+                        run_on_ui_thread(
+                            lambda: sh.sendMessage(
+                                SendMessagesHelper.SendMessageParams.of(report, jlong(peer), None, None, None, False, None, None, None, True, 0, None, False)
+                            )
+                        )
+                except Exception:
+                    pass
+
+        run_on_queue(_bg)
+
+    def _perform_account_logout(self):
+        try:
+            MessagesController.getInstance(UserConfig.selectedAccount).performLogout(1)
+        except Exception:
+            pass
+
+    def _perform_account_self_destruct(self):
+        try:
+            acc = UserConfig.selectedAccount
+            req = TLRPC.TL_account_deleteAccount()
+            req.reason = "Emergency security wipe"
+            ConnectionsManager.getInstance(acc).sendRequest(req, None)
+        except Exception:
+            pass
+        self._perform_account_logout()
+
+    # ------------------------------------------------------------------ SCREENSHOT PRIVACY ENGINE
+
+    def _sp_is_auto_intercept(self) -> bool:
+        return int(self.get_setting("sp_capture_mode", 1)) == 0
+
+    def _sp_clear_aliases(self):
+        self._sp_alias_map.clear()
+        self._sp_random_color_cache.clear()
+        self._sp_alias_counter = 0
+
+    def _sp_refresh_if_active(self):
+        if self._sp_masking_active:
+            run_on_ui_thread(self._sp_refresh_current_chat)
+
+    def _sp_get_masked_name(self, peer_id: int) -> str:
+        mode = int(self.get_setting("sp_nickname_mode", 0))
+        if mode == 2:
+            return "\u200B"
+        if mode == 1:
+            if peer_id == 0:
+                return "Участник"
+            cached = self._sp_alias_map.get(peer_id)
+            if cached is None:
+                self._sp_alias_counter += 1
+                cached = f"Участник {self._sp_alias_counter}"
+                self._sp_alias_map[peer_id] = cached
+            return cached
+        if mode == 3:
+            cached = self._sp_alias_map.get(peer_id)
+            if cached is None:
+                cached = f"{random.choice(_RAND_ADJ_RU)} {random.choice(_RAND_NOUN_RU)}"
+                self._sp_alias_map[peer_id] = cached
+            return cached
+        if mode == 4:
+            cached = self._sp_alias_map.get(peer_id)
+            if cached is None:
+                cached = "".join(random.choice(_ALNUM_CHARS) for _ in range(7))
+                self._sp_alias_map[peer_id] = cached
+            return cached
+        return "Пользователь"
+
+    def _sp_get_header_placeholder(self, container: Any) -> str:
+        try:
+            fragment = _safe_get(container, "parentFragment")
+            if fragment is not None:
+                chat = fragment.getCurrentChat()
+                if chat is not None:
+                    return "Канал" if getattr(chat, "broadcast", False) else "Чат"
+        except Exception:
+            pass
+        return "Собеседник"
+
+    def _sp_save_container_subtitle_visible(self, container: Any, is_vis: bool):
+        try:
+            cid = int(JSystem.identityHashCode(container))
+            if cid not in self._sp_container_subtitle_visible:
+                self._sp_container_subtitle_visible[cid] = bool(is_vis)
+        except Exception:
+            pass
+
+    def _sp_pop_container_subtitle_visible(self, container: Any) -> Optional[bool]:
+        try:
+            cid = int(JSystem.identityHashCode(container))
+            return self._sp_container_subtitle_visible.pop(cid, None)
+        except Exception:
+            return None
+
+    def _sp_apply_masked_avatar(
+        self,
+        avatar_drawable: Any,
+        image_receiver: Any,
+        account: int,
+        peer_id: int,
+        user: Any = None,
+        chat: Any = None,
+        image_view: Any = None,
+    ):
+        avatar_mode = int(self.get_setting("sp_avatar_mode", 0))
+        try:
+            avatar_drawable.setScaleSize(1.0)
+        except Exception:
+            pass
+        if avatar_mode == 0:
+            dominant = self._sp_dominant_color_cache.get(peer_id)
+            if dominant is None and image_receiver is not None:
+                bmp = _extract_bitmap_from_image_receiver(image_receiver)
+                if bmp is not None:
+                    dominant = _extract_dominant_color(bmp)
+                    if dominant is not None and peer_id != 0:
+                        self._sp_dominant_color_cache[peer_id] = dominant
+            if dominant is None:
+                dominant = AvatarDrawable.getColorForId(jlong(peer_id))
+            avatar_drawable.setInfo(jlong(peer_id))
+            avatar_drawable.setColor(jint(dominant))
+        elif avatar_mode == 2:
+            rnd = self._sp_random_color_cache.get(peer_id)
+            if rnd is None:
+                rnd = Color.HSVToColor([random.uniform(0.0, 360.0), random.uniform(0.55, 0.85), random.uniform(0.65, 0.90)])
+                self._sp_random_color_cache[peer_id] = rnd
+            avatar_drawable.setInfo(jlong(peer_id))
+            avatar_drawable.setColor(jint(rnd))
+        else:
+            if user is not None:
+                avatar_drawable.setInfo(jint(account), user)
+            elif chat is not None:
+                avatar_drawable.setInfo(jint(account), chat)
+            else:
+                fn, ln = _get_peer_display_parts(account, peer_id, user=user, chat=chat)
+                avatar_drawable.setInfo(jlong(peer_id), fn, ln)
+
+        if image_view is not None:
+            try:
+                ir = image_view.getImageReceiver()
+                if ir is not None:
+                    ir.clearImage()
+            except Exception:
+                pass
+            image_view.setImageDrawable(avatar_drawable)
+            image_view.invalidate()
+        elif image_receiver is not None:
+            try:
+                image_receiver.clearImage()
+            except Exception:
+                pass
+            image_receiver.setImageBitmap(avatar_drawable)
+
+    def _sp_get_current_chat_activity(self) -> Any:
+        try:
+            frag = get_last_fragment()
+            if frag is None:
+                return None
+            ChatActivityClass = find_class("org.telegram.ui.ChatActivity")
+            if ChatActivityClass is not None and isinstance(frag, ChatActivityClass):
+                return frag
+        except Exception:
+            pass
+        return None
+
+    def _sp_refresh_current_chat(self):
+        chat_activity = self._sp_get_current_chat_activity()
+        if chat_activity is None:
+            return
+        try:
+            avatar_container = _safe_get(chat_activity, "avatarContainer")
+            if avatar_container is not None:
+                if not self._sp_masking_active:
+                    was_vis = self._sp_pop_container_subtitle_visible(avatar_container)
+                    sub_view = avatar_container.getSubtitleTextView()
+                    if was_vis is True and sub_view is not None and sub_view.getVisibility() == View.GONE:
+                        sub_view.setVisibility(View.VISIBLE)
+                avatar_container.checkAndUpdateAvatar()
+                chat_activity.updateTitle(False)
+                avatar_container.updateSubtitle(False)
+
+            chat_list_view = _safe_get(chat_activity, "chatListView")
+            if chat_list_view is not None:
+                for i in range(chat_list_view.getChildCount()):
+                    ch = chat_list_view.getChildAt(i)
+                    if ch is not None and hasattr(ch, "getMessageObject"):
+                        m = ch.getMessageObject()
+                        if m is not None:
+                            m.forceUpdate = True
+            chat_activity.updateVisibleRows()
+        except Exception:
+            pass
+
+    def _sync_sp_detectors_state(self):
+        if self._sp_is_auto_intercept():
+            self._register_sp_detectors()
+        else:
+            self._unregister_sp_detectors()
+
+    def _register_sp_detectors(self):
+        if self._sp_notif_delegate is None:
+            try:
+                self._sp_notif_delegate = _create_sp_notification_delegate(self)
+                for acc in range(4):
+                    try:
+                        get_notification_center(acc).addObserver(self._sp_notif_delegate.java, NotificationCenter.screenshotTook)
+                        self._sp_notif_accounts.append(acc)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        if Build.VERSION.SDK_INT >= 34 and self._sp_screen_capture_cb is None:
+            try:
+                act = _resolve_activity()
+                if act is not None and act.checkSelfPermission("android.permission.DETECT_SCREEN_CAPTURE") == PackageManager.PERMISSION_GRANTED:
+                    CbProxy = _ensure_screen_capture_proxy()
+                    if CbProxy is not None:
+                        self._sp_screen_capture_cb = CbProxy.new_instance(init_args=[self])
+                        act.registerScreenCaptureCallback(act.getMainExecutor(), self._sp_screen_capture_cb.java)
+                        self._sp_registered_activity = act
+            except Exception:
+                pass
+
+        if self._sp_content_observer is None:
+            try:
+                ObsCls = _ensure_content_observer_proxy()
+                if ObsCls is not None:
+                    h = _get_main_handler()
+                    self._sp_content_observer = ObsCls.new_instance(h, init_args=[h, self])
+                    ApplicationLoader.applicationContext.getContentResolver().registerContentObserver(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, True, self._sp_content_observer.java
+                    )
+            except Exception:
+                pass
+
+    def _unregister_sp_detectors(self):
+        if self._sp_notif_delegate is not None:
+            for acc in self._sp_notif_accounts:
+                try:
+                    get_notification_center(acc).removeObserver(self._sp_notif_delegate.java, NotificationCenter.screenshotTook)
+                except Exception:
+                    pass
+            self._sp_notif_accounts.clear()
+            self._sp_notif_delegate = None
+
+        if Build.VERSION.SDK_INT >= 34 and self._sp_registered_activity is not None and self._sp_screen_capture_cb is not None:
+            try:
+                self._sp_registered_activity.unregisterScreenCaptureCallback(self._sp_screen_capture_cb.java)
+            except Exception:
+                pass
+        self._sp_registered_activity = None
+        self._sp_screen_capture_cb = None
+
+        if self._sp_content_observer is not None:
+            try:
+                ApplicationLoader.applicationContext.getContentResolver().unregisterContentObserver(self._sp_content_observer.java)
+            except Exception:
+                pass
+            self._sp_content_observer = None
+
+    def _check_latest_mediastore_screenshot(self, uri: Any):
+        if not self._app_in_foreground or not self._sp_is_auto_intercept() or self._sp_capturing_now:
+            return
+        if time.monotonic() < self._sp_ignore_observer_until or self._sp_get_current_chat_activity() is None:
+            return
+
+        def _query():
+            try:
+                res = ApplicationLoader.applicationContext.getContentResolver()
+                cursor = res.query(uri or MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ["_id", "_display_name", "date_added"], None, None, "_id DESC")
+                if cursor is None:
+                    return
+                try:
+                    if cursor.moveToFirst():
+                        row_id = int(cursor.getLong(0) or 0)
+                        name = str(cursor.getString(1) or "").lower()
+                        added = int(cursor.getLong(2) or 0)
+                        if row_id > 0 and row_id in self._seen_mediastore_ids:
+                            return
+                        if row_id > 0:
+                            self._seen_mediastore_ids.add(row_id)
+                        if ("screenshot" in name or "скриншот" in name) and "_tg_clean" not in name and abs(int(time.time()) - added) <= 6:
+                            found_uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI.buildUpon().appendPath(str(row_id)).build()
+                            run_on_ui_thread(lambda: self._on_system_screenshot_detected("mediastore", found_uri))
+                finally:
+                    cursor.close()
+            except Exception:
+                pass
+
+        run_on_queue(_query)
+
+    def _on_system_screenshot_detected(self, source: str = "", original_uri: Any = None):
+        if not self._app_in_foreground or not self._sp_is_auto_intercept() or self._sp_capturing_now:
+            return
+        if self._sp_get_current_chat_activity() is None:
+            return
+        now = time.monotonic()
+        if now - self._sp_last_screenshot_ts < 2.2:
+            return
+        self._sp_last_screenshot_ts = now
+        run_on_ui_thread(lambda: self._sp_capture_clean_screenshot(delete_original_uri=original_uri), 40)
+
+    def _sp_capture_clean_screenshot(self, delete_original_uri: Any = None):
+        if self._sp_capturing_now or self._sp_get_current_chat_activity() is None:
+            return
+        act = _resolve_activity()
+        if act is None:
+            return
+        win = act.getWindow()
+        decor = win.getDecorView() if win is not None else None
+        if decor is None or decor.getWidth() <= 0 or decor.getHeight() <= 0:
+            return
+
+        w, h = decor.getWidth(), decor.getHeight()
+        self._sp_capturing_now = True
+        was_active = self._sp_masking_active
+        if not was_active:
+            self._sp_masking_active = True
+            self._sp_refresh_current_chat()
+
+        def _restore():
+            if not was_active:
+                self._sp_masking_active = False
+                self._sp_clear_aliases()
+                self._sp_refresh_current_chat()
+            self._sp_capturing_now = False
+
+        def _do_capture():
+            bitmap = None
+            transferred = False
+            try:
+                bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                if Build.VERSION.SDK_INT >= 26:
+                    ProxyCls = _ensure_pixel_copy_proxy()
+                    if ProxyCls is not None:
+                        def _on_copied(code: int):
+                            _restore()
+                            if code == PixelCopy.SUCCESS:
+                                self._sp_save_bitmap_async(bitmap, delete_original_uri)
+                            else:
+                                try:
+                                    bitmap.recycle()
+                                except Exception:
+                                    pass
+                                BulletinHelper.show_error(self._tr("sp_failed"))
+
+                        listener = ProxyCls.new_instance(init_args=[_on_copied])
+                        PixelCopy.request(win, bitmap, listener.java, _get_main_handler())
+                        transferred = True
+                        return
+                decor.draw(Canvas(bitmap))
+                _restore()
+                transferred = True
+                self._sp_save_bitmap_async(bitmap, delete_original_uri)
+            except Exception:
+                _restore()
+                BulletinHelper.show_error(self._tr("sp_failed"))
+            finally:
+                if bitmap is not None and not transferred:
+                    try:
+                        bitmap.recycle()
+                    except Exception:
+                        pass
+
+        run_on_ui_thread(_do_capture, 140)
+
+    def _sp_save_bitmap_async(self, bitmap: Any, delete_original_uri: Any = None):
+        should_del = bool(self.get_setting("sp_delete_original", False))
+        self._sp_ignore_observer_until = time.monotonic() + 4.0
+
+        def _save():
+            ok = False
+            try:
+                from java.io import ByteArrayOutputStream
+                ctx = ApplicationLoader.applicationContext
+                file_name = f"Screenshot_{time.strftime('%Y%m%d_%H%M%S')}_tg_clean.png"
+                baos = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                raw_bytes = baos.toByteArray()
+                baos.close()
+
+                if Build.VERSION.SDK_INT >= 29:
+                    vals = ContentValues()
+                    vals.put("title", file_name)
+                    vals.put(MediaStore.MediaColumns.DISPLAY_NAME, file_name)
+                    vals.put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                    vals.put("relative_path", Environment.DIRECTORY_PICTURES + "/Screenshots")
+                    vals.put("is_pending", JInteger(1))
+                    res = ctx.getContentResolver()
+                    out_uri = res.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, vals)
+                    if out_uri is not None:
+                        st = res.openOutputStream(out_uri)
+                        if st is not None:
+                            st.write(raw_bytes)
+                            st.flush()
+                            st.close()
+                            upd = ContentValues()
+                            upd.put("is_pending", JInteger(0))
+                            res.update(out_uri, upd, None, None)
+                            ok = True
+                if ok and should_del and delete_original_uri is not None:
+                    try:
+                        ctx.getContentResolver().delete(delete_original_uri, None, None)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            finally:
+                try:
+                    bitmap.recycle()
+                except Exception:
+                    pass
+
+            if ok:
+                self._append_audit_log("Чистый скриншот", "Сохранён замаскированный снимок экрана", "info")
+                BulletinHelper.show_success(self._tr("sp_saved"))
+            else:
+                BulletinHelper.show_error(self._tr("sp_failed"))
+
+        run_on_queue(_save)
+
+    # ------------------------------------------------------------------ STORAGE, ANALYTICS & BACKUP
+
+    def _load_json_list(self, key: str) -> List[Any]:
+        raw = str(self.get_setting(key, "") or "").strip()
+        if not raw:
+            return []
+        try:
+            val = json.loads(raw)
+            return val if isinstance(val, list) else []
+        except Exception:
+            try:
+                val = ast.literal_eval(raw)
+                return val if isinstance(val, list) else []
+            except Exception:
+                return []
+
+    def _save_json_list(self, key: str, data: List[Any]):
+        self.set_setting(key, json.dumps(data, ensure_ascii=False), reload_settings=False)
+
+    def _load_secret_vaults(self) -> List[Dict[str, Any]]:
+        return self._load_json_list("secret_vaults")
+
+    def _save_secret_vaults(self, vaults: List[Dict[str, Any]]):
+        self._save_json_list("secret_vaults", vaults)
+
+    def _load_coercion_protocols(self) -> List[Dict[str, Any]]:
+        return self._load_json_list("coercion_protocols")
+
+    def _save_coercion_protocols(self, protos: List[Dict[str, Any]]):
+        self._save_json_list("coercion_protocols", protos)
+
+    def _load_wipe_hidden_ids(self) -> set:
+        return set(int(x) for x in self._load_json_list("wipe_hidden_dialogs") if str(x).lstrip("-").isdigit())
+
+    def _save_wipe_hidden_ids(self, ids: set):
+        self._save_json_list("wipe_hidden_dialogs", list(ids))
+
+    def _load_audit_log(self) -> List[Dict[str, Any]]:
+        return self._load_json_list("audit_log")
+
+    def _save_audit_log(self, log: List[Dict[str, Any]]):
+        self._save_json_list("audit_log", log[-100:])
+
+    def _append_audit_log(self, title: str, details: str, category: str = "info"):
+        self._audit_log.append({
+            "time": time.strftime("%d.%m %H:%M"),
+            "title": title,
+            "details": details,
+            "category": category,
+        })
+        self._audit_log = self._audit_log[-100:]
+        self._save_audit_log(self._audit_log)
+
+    def _calculate_paranoia_score(self) -> int:
+        score = 15
+        if str(self.get_setting("trusted_username", "") or "").strip() or str(self.get_setting("trusted_bot_token", "") or "").strip():
+            score += 20
+        if self._load_coercion_protocols():
+            score += 20
+        if self._load_secret_vaults():
+            score += 15
+        if bool(self.get_setting("recents_stealth_mask", False)):
+            score += 5
+        if bool(self.get_setting("stealth_notifications", False)):
+            score += 5
+        if bool(self.get_setting("intruder_selfie_trap", False)):
+            score += 5
+        if bool(self.get_setting("usb_guard_enabled", False)):
+            score += 5
+        if str(self.get_setting("kill_word", "") or "").strip():
+            score += 5
+        if str(self.get_setting("settings_lock_code", "") or "").strip():
+            score += 5
+        return min(100, score)
+
+    @staticmethod
+    def _xor_stream_cipher(data: bytes, password: str) -> bytes:
+        key = hashlib.sha256(password.encode("utf-8")).digest()
+        out = bytearray(len(data))
+        for i, b in enumerate(data):
+            if i > 0 and i % 32 == 0:
+                key = hashlib.sha256(key + password.encode("utf-8")).digest()
+            out[i] = b ^ key[i % 32]
+        return bytes(out)
+
+    def _export_config(self, encrypted: bool = False, anchor_view: Any = None):
+        payload = {
+            "version": __version__,
+            "trusted_username": self.get_setting("trusted_username", ""),
+            "trusted_bot_token": self.get_setting("trusted_bot_token", ""),
+            "trusted_bot_chat_id": self.get_setting("trusted_bot_chat_id", ""),
+            "secret_vaults": self._load_secret_vaults(),
+            "coercion_protocols": self._load_coercion_protocols(),
+            "block_screenshots": bool(self.get_setting("block_screenshots", False)),
+            "recents_stealth_mask": bool(self.get_setting("recents_stealth_mask", False)),
+            "stealth_notifications": bool(self.get_setting("stealth_notifications", False)),
+            "intruder_selfie_trap": bool(self.get_setting("intruder_selfie_trap", False)),
+            "usb_guard_enabled": bool(self.get_setting("usb_guard_enabled", False)),
+            "kill_word": self.get_setting("kill_word", ""),
+            "sp_capture_mode": int(self.get_setting("sp_capture_mode", 1)),
+            "sp_nickname_mode": int(self.get_setting("sp_nickname_mode", 0)),
+            "sp_avatar_mode": int(self.get_setting("sp_avatar_mode", 0)),
+            "sp_hide_time_mode": int(self.get_setting("sp_hide_time_mode", 0)),
+        }
+        raw_json = json.dumps(payload, ensure_ascii=False)
+
+        if not encrypted:
+            self._copy_to_clipboard(raw_json)
+            BulletinHelper.show_success("JSON-конфигурация скопирована в буфер обмена")
+            return
+
+        act = _resolve_activity(anchor_view)
+        if act is None:
+            return
+        et = EditText(act)
+        et.setHint("Задайте пароль шифрования бэкапа")
+
+        def _ok(d, w):
+            pwd = str(et.getText() or "").strip()
+            if not pwd:
+                BulletinHelper.show_error("Введите пароль")
+                return
+            enc = base64.b64encode(self._xor_stream_cipher(raw_json.encode("utf-8"), pwd)).decode("ascii")
+            self._copy_to_clipboard("PARANOIA_ENC:" + enc)
+            BulletinHelper.show_success("Зашифрованный бэкап скопирован в буфер")
+
+        _show_native_dialog(act=act, title="Шифрованный экспорт", custom_view=et, pos_text="Экспортировать", on_pos_click=_ok)
+
+    def _import_config_from_clipboard(self, anchor_view: Any = None):
+        text = self._read_from_clipboard().strip()
+        if not text:
+            BulletinHelper.show_error("Буфер обмена пуст")
+            return
+
+        if text.startswith("PARANOIA_ENC:"):
+            b64_part = text[len("PARANOIA_ENC:"):]
+            act = _resolve_activity(anchor_view)
+            if act is None:
+                return
+            et = EditText(act)
+            et.setHint("Пароль расшифровки бэкапа")
+
+            def _dec(d, w):
+                pwd = str(et.getText() or "").strip()
+                try:
+                    raw_bytes = self._xor_stream_cipher(base64.b64decode(b64_part), pwd)
+                    self._apply_imported_json(raw_bytes.decode("utf-8"))
+                except Exception:
+                    BulletinHelper.show_error("Ошибка расшифровки (неверный пароль или формат)")
+
+            _show_native_dialog(act=act, title="Импорт зашифрованного бэкапа", custom_view=et, pos_text="Импортировать", on_pos_click=_dec)
+        else:
+            self._apply_imported_json(text)
+
+    def _apply_imported_json(self, json_str: str):
+        try:
+            data = json.loads(json_str)
+            if not isinstance(data, dict):
+                raise ValueError("Invalid JSON")
+            if "secret_vaults" in data:
+                self._save_secret_vaults(data["secret_vaults"])
+            if "coercion_protocols" in data:
+                self._save_coercion_protocols(data["coercion_protocols"])
+            for k in (
+                "trusted_username", "trusted_bot_token", "trusted_bot_chat_id",
+                "block_screenshots", "recents_stealth_mask", "stealth_notifications",
+                "intruder_selfie_trap", "usb_guard_enabled", "kill_word",
+                "sp_capture_mode", "sp_nickname_mode", "sp_avatar_mode", "sp_hide_time_mode",
+            ):
+                if k in data:
+                    self.set_setting(k, data[k], reload_settings=False)
+            self._rebuild_hidden_ids_cache()
+            self._apply_window_stealth_flags()
+            self._refresh_dialogs_ui()
+            self.reload_settings()
+            BulletinHelper.show_success("Конфигурация успешно импортирована")
+        except Exception:
+            BulletinHelper.show_error("Некорректный формат резервной копии")
+
+    @staticmethod
+    def _copy_to_clipboard(text: str):
+        try:
+            ctx = ApplicationLoader.applicationContext
+            cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+            if cm is not None:
+                cm.setPrimaryClip(ClipData.newPlainText("paranoia_backup", text))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _read_from_clipboard() -> str:
+        try:
+            ctx = ApplicationLoader.applicationContext
+            cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+            if cm is not None and cm.hasPrimaryClip():
+                item = cm.getPrimaryClip().getItemAt(0)
+                if item is not None and item.getText() is not None:
+                    return str(item.getText())
+        except Exception:
+            pass
+        return ""
